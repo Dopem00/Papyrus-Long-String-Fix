@@ -1,0 +1,19 @@
+Papyrus Long String Fix
+Copyright (C) 2026 Dopem
+https://github.com/Dopem00/Papyrus-Long-String-Fix
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. It is distributed WITHOUT ANY WARRANTY; see the LICENSE file.
+
+Additional term (GNU GPL v3, section 7(b)): anyone who conveys this program, a
+modified version of it, or a work that includes its code must preserve this
+author attribution: "Papyrus Long String Fix by Dopem", with a link to
+https://github.com/Dopem00/Papyrus-Long-String-Fix, in the notices and documentation
+that come with it.
+
+Third-party components compiled into the plugin (licence texts in THIRD-PARTY-NOTICES.txt):
+- CommonLibSSE NG (GPL-3.0-or-later with the Modding and Linking Exceptions; originally MIT)
+- spdlog (MIT), {fmt} (MIT), Xbyak (BSD-3-Clause), DirectXMath (MIT),
+  DirectX Tool Kit (MIT), rapidcsv (BSD-3-Clause)
