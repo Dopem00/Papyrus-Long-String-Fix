@@ -7,7 +7,7 @@ It fixes a crash to desktop while a save loads: the game writes Papyrus strings 
 into a save, but its loader can only read strings of up to 4095 characters. A save that holds a longer one crashes on
 every load attempt.
 
-**Download:** Nexus Mods (link follows) · [GitHub releases](https://github.com/Dopem00/Papyrus-Long-String-Fix/releases)
+**Download:** [Nexus Mods](https://www.nexusmods.com/skyrimspecialedition/mods/203904) · [GitHub releases](https://github.com/Dopem00/Papyrus-Long-String-Fix/releases)
 
 ## The bug in plain words
 
