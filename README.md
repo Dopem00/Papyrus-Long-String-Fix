@@ -2,8 +2,8 @@
 
 ![Papyrus Long String Fix](docs/banner.png)
 
-A small SKSE plugin for Skyrim Special Edition (Anniversary Edition 1.6.x / 1.7.x; built and checked against 1.7.104).
-It fixes a crash to desktop while a save loads: the game writes Papyrus strings of any length up to 65535 characters
+A small SKSE plugin for Skyrim Special Edition: AE 1.6.x / 1.7.x (built and checked against 1.7.104), SE 1.5.97 and
+VR 1.4.15, in one DLL. It fixes a crash to desktop while a save loads: the game writes Papyrus strings of any length up to 65535 characters
 into a save, but its loader can only read strings of up to 4095 characters. A save that holds a longer one crashes on
 every load attempt.
 
@@ -47,6 +47,10 @@ The key signature is `SkyrimSE.exe+14AA7ED` (`104661+0x2ED`, `mov byte ptr [rbx+
 being read). On 1.6.1170 the same crash is at `SkyrimSE.exe+143E7DD`, also `104661+0x2ED`. It happens on every attempt
 to load that save, and other saves load fine.
 
+On SE 1.5.97 the string is read by a small helper (ID 97939) called from the same loader (ID 97931), so the crash is
+at `SkyrimSE.exe+12515D4` (`97939+0x44`, `mov byte ptr [rbp+rcx], 0`, RBP = the length, 0x1000 or more), with
+`97931+0x161` one frame below it. On VR 1.4.15 it is `97939+0x44` as well.
+
 ## How to tell it works
 
 Log: `Documents/My Games/Skyrim Special Edition/SKSE/PapyrusLongStringFix.log`.
@@ -56,8 +60,12 @@ Log: `Documents/My Games/Skyrim Special Edition/SKSE/PapyrusLongStringFix.log`.
   (the index and the length, never the text). Each one would have been the crash.
 - `save load finished: fixed N long strings (loaded)`: after every load. `fixed 0` is the normal case.
 - `freed N long string buffer(s) of the last load`: on the next load or new game.
-- `not applied ...`: your game's code is different, or you run SE / VR. Nothing was changed. If it says
-  `(bytes differ)`, the next line holds the bytes found; please send us the log.
+- `not applied ...`: your game's code is different. Nothing was changed. If it says `(bytes differ)`, the next
+  lines hold the bytes found (on SE / VR, the whole loader function between `code dump for the author` and
+  `code dump end`); please send us the log.
+- SE / VR only: `SE runtime: ...` / `VR runtime: ...` first, and after `applied: ID 97931 +0x107 ...` (VR:
+  `applied: offset 0x12ABA50 +0x107 ...`) a line asking you to tell us it applied on your runtime. Please do: neither
+  has been tested in game yet.
 
 ## Runtime coverage
 
@@ -66,12 +74,21 @@ Log: `Documents/My Games/Skyrim Special Edition/SKSE/PapyrusLongStringFix.log`.
 - **Other AE builds (1.6.x / 1.7.x):** the Address Library IDs are the same (104661 and 104744; on 1.6.1170 they are at
   0x143E4F0 / 0x14428C0 with the same sizes). The plugin patches only if all 33 bytes of the site match exactly and its
   call lands on ID 104744; otherwise it logs `not applied (bytes differ)` and changes nothing.
-- **SE 1.5.97 and VR 1.4.15:** not supported. The plugin loads, logs `not applied` and changes nothing.
+- **SE 1.5.97:** IDs from public address data (Address Library), code read from the real 1.5.97 executable offline:
+  the loader is ID 97931 and has the same bug. The plugin patches only if the prologue, the 63-byte reserve step and
+  the reader call all match exactly; otherwise it logs `not applied (bytes differ)` plus the function's bytes and
+  changes nothing. Not tested in game yet.
+- **VR 1.4.15:** addresses from the VR Address Library's public source table (the same three functions at the same
+  sizes as SE). The three IDs are not in the database the VR Address Library ships, so VR uses fixed offsets, on
+  1.4.15.0 only. The expected code is SE 1.5.97's; it is patched only on that exact match, else
+  `not applied (bytes differ)` plus the bytes. Not tested in game yet: if it says not applied, send us the log.
 
 ## Requirements
 
-- [SKSE64](https://skse.silverlock.org/)
-- [Address Library for SKSE Plugins](https://www.nexusmods.com/skyrimspecialedition/mods/32444) (AE version)
+- [SKSE64](https://skse.silverlock.org/) (VR: [SKSEVR](https://skse.silverlock.org/))
+- [Address Library for SKSE Plugins](https://www.nexusmods.com/skyrimspecialedition/mods/32444), the AE or SE version
+  to match your game. VR does not need the VR Address Library for this plugin.
+- A missing Address Library file or ID on SE is one `not applied` log line, never a crash or a message box.
 
 No esp, no settings. Safe to install at any time. To uninstall, remove the DLL: the plugin writes nothing into saves.
 A save made while it was installed loads without it, unless that save itself holds a string of 4096+ characters (the
@@ -119,6 +136,48 @@ The fix:
   the table lives (it is unloaded at the end of the load).
 - Saving, the save format and every string under 4096 characters stay unchanged.
 
+### SE 1.5.97 and VR 1.4.15
+
+| ID | SE 1.5.97 | VR 1.4.15 | AE equivalent |
+|---|---|---|---|
+| 97931 | `0x141250FF0` (0x1D0 bytes) | `0x1412ABA50` (0x1D0) | 104661, the loader |
+| 98028 | `0x1412556D0` (0xA0) | `0x1412B0070` (0xA0) | 104744, next chunk |
+| 97939 | `0x141251590` (0xB0) | `0x1412ABFF0` (0xB0) | inline in 104661 (+0x2C5 .. +0x311) |
+
+Sources: SE IDs from Address Library's `offsets-1-5-97-0` and meh321's SE/AE address match (`1412556D0,14137E400`,
+the 1.6.318 start of 104744). 97931 is the only function in the 1.5.97 executable with this reserve step and the only
+caller of 98028; 97939 is the reader it calls. VR addresses from the VR Address Library source table (`addrlib.csv`);
+the plugin uses them as offsets from the image base on 1.4.15.0, because the shipped VR `database.csv` lacks the IDs.
+
+97931 is 104661's loop with other registers: the chunk in `rbx`, the length in `di`, the list in `r13`, the index in
+`esi`. One difference: SE's 98028 returns the new chunk without setting its `cur`/`end`, and 97931 sets them inline
+after the call. So the reserve step is 63 bytes at +0x107:
+
+```
++0x107  movzx ecx,di
++0x10A  inc rcx                    ; len + 1
++0x10D  add rcx,[rbx+0x1000]       ; cur + len + 1
++0x114  cmp rcx,[rbx+0x1008]       ; fits before end?
++0x11B  jbe +0x146
++0x11D  mov rcx,r13
++0x120  call 98028                 ; next chunk
++0x125  mov [rsp+0x20],rax         ; never read again
++0x12A  mov rbx,rax
++0x12D  test rax,rax
++0x130  je +0x144
++0x132  add rax,0x1000
++0x138  mov [rbx+0x1008],rax       ; end = data + 0x1000
++0x13F  mov [rax],rbx              ; cur = data
++0x142  jmp +0x146
++0x144  xor ebx,ebx
++0x146  ...                        ; 97939(rbx, stream, len, entry): read at cur, terminator, cur += len + 1
+```
+
+The cave calls the same plugin code with SE's registers and jumps back to +0x146; on SE/VR the plugin's call to 98028
+also sets `cur`/`end`, exactly as 97931 does. Besides the 63 bytes, the plugin checks the prologue (5 pushes and
+`sub rsp,0x40`, so the stack is aligned for the cave's call) and +0x146 .. +0x161 (the chunk in `rbx` goes to the
+reader 97939 as its first argument).
+
 ## Building
 
 CommonLibSSE NG (alandtse/CommonLibVR 12.1+, which reads Address Library format 5), vcpkg, MSVC, Ninja:
@@ -128,11 +187,13 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=<
 cmake --build build --target PapyrusLongStringFix test_longstring
 ```
 
-Offline test: `test_longstring [<SkyrimSE.exe 1.7.104> <dump.bin>]`. It checks the reserve logic against the vanilla
+Offline test: `test_longstring [<SkyrimSE.exe 1.7.104> <dump.bin> [<se_97931.bin> <se_dump.bin>]]`. It checks the reserve logic against the vanilla
 expression over every u16 length and 2 million random cases, and simulates the reader loop with long strings (text
 intact, no overrun, the same chunk count as vanilla, no shadow left in the list). With the exe, it also checks the real
 site bytes, refuses changed bytes or a wrong call target, and writes the patch + cave for `tests/disasm_site.py`
-(needs capstone).
+(needs capstone). With `se_97931.bin` (SE 1.5.97 ID 97931's 0x1D0 bytes, which you read from your own 1.5.97
+executable; not included here) it checks the SE pattern, the same code re-encoded at VR's addresses, the dump format,
+and writes the SE patch + cave. Without it, it still runs the SE-shaped loop simulation.
 
 ## Licence
 

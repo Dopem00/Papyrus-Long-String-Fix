@@ -3,12 +3,16 @@
 //   test_longstring                          the reserve logic + a simulation of ID 104661's string loop
 //   test_longstring <SkyrimSE.exe> <out.bin> also checks the real 1.7.104 site bytes (MatchSite) and writes the
 //                                            patched site + the cave for disassembly (tests/disasm_site.py)
+//   ... <se.bin> <out_se.bin>                also checks SE 1.5.97 ID 97931's real bytes (MatchSe, the VR re-encoding,
+//                                            the dump) and writes its patched site + cave. se.bin is the function's
+//                                            0x1D0 bytes, read offline from the 1.5.97 exe; it is not in this repo.
 #include "Cave.h"
 #include "LongString.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <random>
 #include <string>
 #include <vector>
@@ -46,6 +50,14 @@ namespace
 			std::memcpy(c + lsf::kEndOffset, &end, 8);
 			chunks.push_back(c);
 			++count;
+			return data;
+		}
+
+		// SE's ID 98028: the same chunk, but cur/end are left to the caller (garbage here until InitChunk)
+		std::uintptr_t NextRaw()
+		{
+			const auto data = Next();
+			std::memset(reinterpret_cast<void*>(data + lsf::kCurOffset), 0xCD, 16);
 			return data;
 		}
 
@@ -92,12 +104,15 @@ namespace
 		const char* text = nullptr;
 	};
 
-	// ID 104661 from +0x22B to the loop end, with the patched site: returns false if anything went wrong
-	bool RunLoad(const std::vector<std::string>& a_strings, lsf::ShadowPool& a_pool, std::uint32_t& a_bigCount, FakeList& a_list)
+	// ID 104661 from +0x22B to the loop end, with the patched site: returns false if anything went wrong.
+	// a_se: SE's ID 97931 instead (+0x84 call 98028 + the inline cur/end init, then the plugin's NewChunk = 98028 +
+	// InitChunk); rbp then stands for SE's rbx.
+	bool RunLoad(const std::vector<std::string>& a_strings, lsf::ShadowPool& a_pool, std::uint32_t& a_bigCount, FakeList& a_list,
+		bool a_se = false)
 	{
 		std::vector<Entry> entries(a_strings.size());
-		auto               newChunk = [&](std::uintptr_t) { return a_list.Next(); };
-		std::uintptr_t     rbp = a_list.Next();  // +0x22B: call 104744 once before the loop
+		auto               newChunk = [&](std::uintptr_t) { return a_se ? lsf::InitChunk(a_list.NextRaw()) : a_list.Next(); };
+		std::uintptr_t     rbp = newChunk(0);  // +0x22B (SE +0x84): the first chunk, once before the loop
 		a_bigCount = 0;
 		for (std::size_t i = 0; i < a_strings.size(); ++i) {
 			const auto len = static_cast<std::uint32_t>(a_strings[i].size());
@@ -248,6 +263,137 @@ namespace
 		Check(pool.Clear() == 10 && pool.Size() == 0, "Clear frees every buffer (kPreLoadGame / kNewGame)");
 	}
 
+	// SE/VR: ID 98028 hands back chunks without cur/end; NewChunk's InitChunk must give the loop what 97931's own
+	// init gives it, for vanilla and long strings alike
+	void TestSeLoads()
+	{
+		lsf::ShadowPool pool;
+		std::uint32_t   big = 0;
+		{
+			FakeList                 list;
+			std::vector<std::string> s;
+			for (std::uint32_t i = 0; i < 3000; ++i) {
+				s.push_back(Text(i % 300 == 0 ? 0 : (i * 37) % 4096, i));
+			}
+			Check(RunLoad(s, pool, big, list, true) && big == 0 && pool.Size() == 0, "SE: clean table loads, no shadow");
+		}
+		{
+			FakeList                 list;
+			std::vector<std::string> s;
+			for (std::uint32_t len : { 30u, 4096u, 12u, 7804u, 5075u, 0u, 4095u, 65535u, 1u }) {
+				s.push_back(Text(len, len));
+			}
+			Check(RunLoad(s, pool, big, list, true) && big == 4 && pool.Size() == 4, "SE: table with long strings loads, every text intact");
+		}
+		Check(lsf::InitChunk(0) == 0, "SE: InitChunk leaves a failed allocation (0) as the game does");
+		pool.Clear();
+	}
+
+	// the SE ID lookup (REL::Offset2ID's shape: {id, offset} pairs) and the VR offsets
+	void TestLookup()
+	{
+		struct Pair
+		{
+			std::uint64_t id;
+			std::uint64_t offset;
+		};
+		const std::vector<Pair> table{ { 97930, 0x1250FD0 }, { 97931, 0x1250FF0 }, { 97939, 0x1251590 }, { 98028, 0x12556D0 } };
+		const auto              found = lsf::FindIDs(table, lsf::kSeIDs);
+		Check(found[0] == 0x1250FF0 && found[1] == 0x12556D0 && found[2] == 0x1251590, "SE: FindIDs finds 97931 / 98028 / 97939");
+		const std::vector<Pair> partial{ { 97931, 0x1250FF0 }, { 97939, 0x1251590 } };
+		Check(lsf::FindIDs(partial, lsf::kSeIDs)[1] == 0, "SE: a missing ID is 0, not a crash");
+		Check(lsf::kVROffsets[0] == 0x1412ABA50 - 0x140000000 && lsf::kVROffsets[1] == 0x1412B0070 - 0x140000000 &&
+				  lsf::kVROffsets[2] == 0x1412ABFF0 - 0x140000000,
+			"VR: offsets == addrlib.csv's VR addresses of 97931 / 98028 / 97939");
+	}
+
+	bool ReadFile(const char* a_path, std::vector<std::uint8_t>& a_out)
+	{
+		std::ifstream f(a_path, std::ios::binary);
+		if (!f) {
+			return false;
+		}
+		a_out.assign(std::istreambuf_iterator<char>(f), {});
+		return true;
+	}
+
+	void SetRel32(std::vector<std::uint8_t>& a_code, std::size_t a_call, std::uint64_t a_func, std::uint64_t a_target)
+	{
+		const auto rel = static_cast<std::int32_t>(a_target - (a_func + a_call + 5));
+		std::memcpy(a_code.data() + a_call + 1, &rel, 4);
+	}
+
+	// SE 1.5.97: ID 97931 = 0x141250FF0, ID 98028 = 0x1412556D0, ID 97939 = 0x141251590 (Address Library
+	// offsets-1-5-97-0); VR 1.4.15: 0x1412ABA50, 0x1412B0070, 0x1412ABFF0 (VR Address Library addrlib.csv)
+	void TestSe(const char* a_bin, const char* a_out)
+	{
+		constexpr std::uint64_t kFunc = 0x141250FF0, kNew = 0x1412556D0, kRead = 0x141251590;
+		constexpr std::uint64_t kVrFunc = 0x1412ABA50, kVrNew = 0x1412B0070, kVrRead = 0x1412ABFF0;
+
+		std::vector<std::uint8_t> code;
+		if (!ReadFile(a_bin, code) || code.size() != lsf::kSeFunctionSize) {
+			Check(false, "read SE ID 97931's 0x1D0 bytes");
+			return;
+		}
+		Check(lsf::MatchSe(code.data(), kFunc, kNew, kRead).All(), "SE 1.5.97 ID 97931 matches (prologue, reserve step + call 98028, reader call 97939)");
+		Check(!lsf::MatchSe(code.data(), kFunc, kNew + 0x10, kRead).site, "SE: a wrong new-chunk call target is refused");
+		Check(!lsf::MatchSe(code.data(), kFunc, kNew, kRead + 0x10).read, "SE: a wrong reader call target is refused");
+		auto bad = code;
+		bad[lsf::kSePrologueOffset + 0xB] = 0x50;  // sub rsp, 0x50: a different frame
+		Check(!lsf::MatchSe(bad.data(), kFunc, kNew, kRead).prologue, "SE: a different frame is refused");
+		bad = code;
+		bad[lsf::kSeSiteOffset + 0x15] = 0x2A;  // the jbe's distance
+		Check(!lsf::MatchSe(bad.data(), kFunc, kNew, kRead).site, "SE: a changed site byte is refused");
+		bad = code;
+		bad[lsf::kSeSiteOffset + lsf::kSeSiteSize - 1] = 0xC0;  // xor ebx, eax
+		Check(!lsf::MatchSe(bad.data(), kFunc, kNew, kRead).site, "SE: a changed last site byte is refused");
+		bad = code;
+		bad[lsf::kSeReadOffset + 0xC] = 0xCE;  // mov rcx, rsi instead of rbx
+		Check(!lsf::MatchSe(bad.data(), kFunc, kNew, kRead).read, "SE: a reader that takes another chunk register is refused");
+
+		// VR: the same function at VR's addresses only moves the two calls' rel32s
+		auto vr = code;
+		SetRel32(vr, lsf::kSeSiteOffset + lsf::kSeCallOffset, kVrFunc, kVrNew);
+		SetRel32(vr, lsf::kSeReadOffset + lsf::kSeReadCallOffset, kVrFunc, kVrRead);
+		Check(lsf::MatchSe(vr.data(), kVrFunc, kVrNew, kVrRead).All(), "VR 1.4.15: SE's code at VR's addresses matches");
+		Check(!lsf::MatchSe(code.data(), kVrFunc, kVrNew, kVrRead).All(), "VR: SE's rel32s at VR's addresses are refused");
+
+		// the dump a player would send: 15 lines of 32 bytes (the last 16), "+XXX: XX XX ..."
+		const auto lines = lsf::DumpLines(code.data(), code.size());
+		Check(lines.size() == 15 && lines[0].rfind("+000: 40 53 55 57 41 56 41 57 48 83 EC 40 41 8B D8 4C", 0) == 0 &&
+				  lines[0].size() == 5 + 32 * 3 && lines[14].rfind("+1C0: CC", 0) == 0 && lines[14].size() == 5 + 16 * 3,
+			"dump: 15 lines, 32 bytes a line, offsets in hex");
+		std::vector<std::uint8_t> back;
+		for (const auto& l : lines) {
+			for (std::size_t i = 6; i + 1 < l.size(); i += 3) {
+				back.push_back(static_cast<std::uint8_t>(std::stoul(l.substr(i, 2), nullptr, 16)));
+			}
+		}
+		Check(back == code, "dump: reads back to the exact bytes");
+
+		// the patch as Install writes it for SE, with a cave placed where SKSE's trampoline could put it
+		const std::uint64_t site = kFunc + lsf::kSeSiteOffset;
+		const std::uint64_t cave = site + 0x7FF00000;
+		lsf::Cave           c(0x7FFA12345670, site + lsf::kSeSiteSize, lsf::Layout::kSE);
+		Check(site + lsf::kSeSiteSize == kFunc + lsf::kSeReadOffset, "SE: the cave goes back to +0x146, the reader call setup");
+		std::vector<std::uint8_t> patch(lsf::kSeSiteSize, 0xCC);
+		patch[0] = 0xE9;
+		const auto rel = static_cast<std::int32_t>(cave - (site + 5));
+		std::memcpy(patch.data() + 1, &rel, 4);
+
+		std::ofstream       o(a_out, std::ios::binary);
+		const std::uint32_t n = static_cast<std::uint32_t>(lsf::kSeSiteSize);
+		const std::uint32_t m = static_cast<std::uint32_t>(c.getSize());
+		o.write(reinterpret_cast<const char*>(&site), 8);
+		o.write(reinterpret_cast<const char*>(&cave), 8);
+		o.write(reinterpret_cast<const char*>(&n), 4);
+		o.write(reinterpret_cast<const char*>(code.data() + lsf::kSeSiteOffset), n);
+		o.write(reinterpret_cast<const char*>(patch.data()), n);
+		o.write(reinterpret_cast<const char*>(&m), 4);
+		o.write(reinterpret_cast<const char*>(c.getCode()), m);
+		Check(static_cast<bool>(o), "wrote the SE site + cave dump");
+	}
+
 	bool ReadExeSite(const char* a_exe, std::uint64_t a_rva, std::size_t a_size, std::vector<std::uint8_t>& a_out)
 	{
 		std::ifstream f(a_exe, std::ios::binary);
@@ -327,8 +473,19 @@ int main(int argc, char** argv)
 {
 	TestDecide();
 	TestLoads();
+	TestSeLoads();
+	TestLookup();
+	{
+		// the default cave is AE's, byte for byte (1.0.0's)
+		lsf::Cave a(0x7FFA12345670, 0x1414AA7B7);
+		lsf::Cave b(0x7FFA12345670, 0x1414AA7B7, lsf::Layout::kAE);
+		Check(a.getSize() == b.getSize() && std::memcmp(a.getCode(), b.getCode(), a.getSize()) == 0, "AE cave == default cave");
+	}
 	if (argc >= 3) {
 		TestExe(argv[1], argv[2]);
+	}
+	if (argc >= 5) {
+		TestSe(argv[3], argv[4]);
 	}
 	std::printf("%d passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;

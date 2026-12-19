@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <string>
 #include <vector>
 
 namespace lsf
@@ -180,5 +181,181 @@ namespace lsf
 		std::int32_t rel = 0;
 		std::memcpy(&rel, a_code + kCallOffset + 1, sizeof(rel));
 		return a_site + kCallOffset + 5 + static_cast<std::intptr_t>(rel) == a_newChunk;
+	}
+
+	// ---- SE 1.5.97 / VR 1.4.15 ----
+	//
+	// SE ID 97931 (1.5.97 0x141250FF0, 0x1D0 bytes) is AE 104661: the same loop over the same chunk list, read from the
+	// real 1.5.97 exe. Registers differ (chunk rbx, length di, list r13, index esi), and SE's ID 98028 (= AE 104744)
+	// returns the chunk without setting its cur/end: the caller does that inline after the call. The string itself is
+	// read by ID 97939 (0x141251590): len bytes at cur, terminator at cur + len, cur += len + 1, no length check, so a
+	// 4096+ string faults there (SkyrimSE.exe+12515D4 on 1.5.97). VR 1.4.15 has all three IDs at the same sizes.
+
+	// what SE's caller does after ID 98028: cur = data, end = data + 0x1000 (AE's 104744 does it itself)
+	inline std::uintptr_t InitChunk(std::uintptr_t a_chunk)
+	{
+		if (a_chunk) {
+			const std::uintptr_t end = a_chunk + kChunkData;
+			std::memcpy(reinterpret_cast<void*>(a_chunk + kCurOffset), &a_chunk, sizeof(a_chunk));
+			std::memcpy(reinterpret_cast<void*>(a_chunk + kEndOffset), &end, sizeof(end));
+		}
+		return a_chunk;
+	}
+
+	inline constexpr std::size_t kSeFunctionSize = 0x1D0;
+
+	// +0x000, the prologue: 5 pushes + sub rsp, 0x40, so rsp is 16-byte aligned inside the body (the cave's call)
+	inline constexpr std::size_t                   kSePrologueOffset = 0x0;
+	inline constexpr std::array<std::uint8_t, 0xC> kSePrologueBytes{
+		0x40, 0x53,              // push rbx
+		0x55,                    // push rbp
+		0x57,                    // push rdi
+		0x41, 0x56,              // push r14
+		0x41, 0x57,              // push r15
+		0x48, 0x83, 0xEC, 0x40   // sub  rsp, 0x40
+	};
+
+	// +0x107 .. +0x146 (1.5.97 0x1412510F7 .. 0x141251136, 63 bytes), the reserve step:
+	//   0f b7 cf              movzx ecx, di
+	//   48 ff c1              inc   rcx
+	//   48 03 8b 00 10 00 00  add   rcx, [rbx+0x1000]
+	//   48 3b 8b 08 10 00 00  cmp   rcx, [rbx+0x1008]
+	//   76 29                 jbe   +0x29 (the end of the site)
+	//   49 8b cd              mov   rcx, r13
+	//   e8 xx xx xx xx        call  ID 98028
+	//   48 89 44 24 20        mov   [rsp+0x20], rax (never read again)
+	//   48 8b d8              mov   rbx, rax
+	//   48 85 c0              test  rax, rax
+	//   74 12                 je    +0x12 (xor ebx, ebx)
+	//   48 05 00 10 00 00     add   rax, 0x1000
+	//   48 89 83 08 10 00 00  mov   [rbx+0x1008], rax
+	//   48 89 18              mov   [rax], rbx
+	//   eb 02                 jmp   +0x02 (the end of the site)
+	//   33 db                 xor   ebx, ebx
+	inline constexpr std::size_t kSeSiteOffset = 0x107;
+	inline constexpr std::size_t kSeSiteSize = 0x3F;
+	inline constexpr std::size_t kSeCallOffset = 0x19;  // the e8 inside the site
+	inline constexpr std::array<std::uint8_t, kSeSiteSize> kSeSiteBytes{
+		0x0F, 0xB7, 0xCF,
+		0x48, 0xFF, 0xC1,
+		0x48, 0x03, 0x8B, 0x00, 0x10, 0x00, 0x00,
+		0x48, 0x3B, 0x8B, 0x08, 0x10, 0x00, 0x00,
+		0x76, 0x29,
+		0x49, 0x8B, 0xCD,
+		0xE8, 0x00, 0x00, 0x00, 0x00,
+		0x48, 0x89, 0x44, 0x24, 0x20,
+		0x48, 0x8B, 0xD8,
+		0x48, 0x85, 0xC0,
+		0x74, 0x12,
+		0x48, 0x05, 0x00, 0x10, 0x00, 0x00,
+		0x48, 0x89, 0x83, 0x08, 0x10, 0x00, 0x00,
+		0x48, 0x89, 0x18,
+		0xEB, 0x02,
+		0x33, 0xDB
+	};
+
+	// +0x146 .. +0x161, right after the site: the chunk in rbx goes to the reader ID 97939 as its rcx
+	//   44 8b ce              mov   r9d, esi
+	//   49 8b d6              mov   rdx, r14
+	//   49 c1 e1 04           shl   r9, 4
+	//   48 8b cb              mov   rcx, rbx
+	//   4d 03 4c 24 08        add   r9, [r12+8]
+	//   44 0f b7 c7           movzx r8d, di
+	//   e8 xx xx xx xx        call  ID 97939
+	inline constexpr std::size_t kSeReadOffset = 0x146;
+	inline constexpr std::size_t kSeReadCallOffset = 0x16;
+	inline constexpr std::array<std::uint8_t, 0x1B> kSeReadBytes{
+		0x44, 0x8B, 0xCE,
+		0x49, 0x8B, 0xD6,
+		0x49, 0xC1, 0xE1, 0x04,
+		0x48, 0x8B, 0xCB,
+		0x4D, 0x03, 0x4C, 0x24, 0x08,
+		0x44, 0x0F, 0xB7, 0xC7,
+		0xE8, 0x00, 0x00, 0x00, 0x00
+	};
+
+	// SE: the three Address Library IDs, in the order {loader, new chunk, reader}
+	inline constexpr std::array<std::uint64_t, 3> kSeIDs{ 97931, 98028, 97939 };
+
+	// VR 1.4.15: none of the three IDs is in the VR Address Library's shipped database.csv (only in its addrlib.csv
+	// source table), and CommonLib ends the game on a missing ID. So VR uses fixed offsets from the image base (from
+	// addrlib.csv: 0x1412ABA50, 0x1412B0070, 0x1412ABFF0), on 1.4.15.0 only (VR has one build). A wrong offset can
+	// only mean "not applied" plus the dump: the byte check proves the function and both call targets.
+	inline constexpr std::array<std::uint64_t, 3>  kVROffsets{ 0x12ABA50, 0x12B0070, 0x12ABFF0 };
+	inline constexpr std::array<std::uint16_t, 4> kVRVersion{ 1, 4, 15, 0 };
+
+	// the offsets of a_ids in an (id, offset) table such as REL::Offset2ID; 0 = not in the table. Reading such a table
+	// never fails on a missing ID, REL::ID does.
+	template <class Table, std::size_t N>
+	std::array<std::uint64_t, N> FindIDs(const Table& a_table, const std::array<std::uint64_t, N>& a_ids)
+	{
+		std::array<std::uint64_t, N> found{};
+		for (const auto& entry : a_table) {
+			for (std::size_t i = 0; i < N; ++i) {
+				if (entry.id == a_ids[i] && entry.offset != 0) {
+					found[i] = entry.offset;
+				}
+			}
+		}
+		return found;
+	}
+
+	// a_code = ID 97931's bytes as found at a_func; each part is true only when every byte but the calls' rel32 is the
+	// expected one and the rel32s land on ID 98028 / ID 97939
+	struct SeMatch
+	{
+		bool prologue = false;
+		bool site = false;
+		bool read = false;
+
+		constexpr bool All() const { return prologue && site && read; }
+	};
+
+	template <std::size_t N>
+	bool MatchBlock(const std::uint8_t* a_code, const std::array<std::uint8_t, N>& a_bytes, std::uintptr_t a_at,
+		std::size_t a_callOffset, std::uintptr_t a_callTarget)
+	{
+		for (std::size_t i = 0; i < N; ++i) {
+			if (i > a_callOffset && i < a_callOffset + 5) {
+				continue;
+			}
+			if (a_code[i] != a_bytes[i]) {
+				return false;
+			}
+		}
+		std::int32_t rel = 0;
+		std::memcpy(&rel, a_code + a_callOffset + 1, sizeof(rel));
+		return a_at + a_callOffset + 5 + static_cast<std::intptr_t>(rel) == a_callTarget;
+	}
+
+	inline SeMatch MatchSe(const std::uint8_t* a_code, std::uintptr_t a_func, std::uintptr_t a_newChunk, std::uintptr_t a_read)
+	{
+		SeMatch m;
+		m.prologue = std::memcmp(a_code + kSePrologueOffset, kSePrologueBytes.data(), kSePrologueBytes.size()) == 0;
+		m.site = MatchBlock(a_code + kSeSiteOffset, kSeSiteBytes, a_func + kSeSiteOffset, kSeCallOffset, a_newChunk);
+		m.read = MatchBlock(a_code + kSeReadOffset, kSeReadBytes, a_func + kSeReadOffset, kSeReadCallOffset, a_read);
+		return m;
+	}
+
+	// the dump lines of a code block: "+000: XX XX ...", 32 bytes a line
+	inline std::vector<std::string> DumpLines(const std::uint8_t* a_code, std::size_t a_size)
+	{
+		static constexpr char kHex[] = "0123456789ABCDEF";
+		std::vector<std::string> lines;
+		for (std::size_t line = 0; line < a_size; line += 32) {
+			std::string s;
+			s += '+';
+			s += kHex[(line >> 8) & 0xF];
+			s += kHex[(line >> 4) & 0xF];
+			s += kHex[line & 0xF];
+			s += ':';
+			for (std::size_t i = line; i < line + 32 && i < a_size; ++i) {
+				s += ' ';
+				s += kHex[a_code[i] >> 4];
+				s += kHex[a_code[i] & 0xF];
+			}
+			lines.push_back(std::move(s));
+		}
+		return lines;
 	}
 }

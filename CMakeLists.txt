@@ -1,8 +1,8 @@
-# Papyrus Long String Fix - SKSE plugin for Skyrim Special Edition AE (1.6.x / 1.7.x; checked on 1.7.104). On SE 1.5.97
-# and VR it loads, logs "not applied" and patches nothing.
+# Papyrus Long String Fix - SKSE plugin for Skyrim Special Edition AE (1.6.x / 1.7.x; checked on 1.7.104), SE 1.5.97 and
+# VR 1.4.15 (one DLL; SE/VR patched only when the code matches the 1.5.97 bytes exactly).
 # Builds against a CommonLibSSE-NG checkout (alandtse/CommonLibVR, 12.1 or newer, which reads Address Library format 5).
 cmake_minimum_required(VERSION 3.24.0)
-project(PapyrusLongStringFix VERSION 1.0.0 LANGUAGES CXX)
+project(PapyrusLongStringFix VERSION 1.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -28,6 +28,9 @@ add_commonlibsse_plugin(PapyrusLongStringFix
 	SOURCES src/main.cpp
 )
 target_precompile_headers(PapyrusLongStringFix PRIVATE src/PCH.h)
+# the version resource (FileVersion / ProductVersion = project(VERSION))
+configure_file(src/version.rc.in "${CMAKE_CURRENT_BINARY_DIR}/version.rc" @ONLY)
+target_sources(PapyrusLongStringFix PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/version.rc")
 target_compile_definitions(PapyrusLongStringFix PRIVATE SKSE_SUPPORT_XBYAK _SILENCE_ALL_MS_EXT_DEPRECATION_WARNINGS WIN32_LEAN_AND_MEAN NOMINMAX NOGDI UNICODE _UNICODE)
 target_compile_options(PapyrusLongStringFix PRIVATE /permissive- /Zc:preprocessor /EHsc /utf-8 /W4 /external:W0 /wd4068 /wd4201 /wd4251 /wd4275 /Zi)
 # keep the build machine's folders out of the DLL: source paths relative to the repo, the PDB by file name only
