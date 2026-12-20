@@ -3,6 +3,7 @@
 
 #include "Cave.h"
 #include "LongString.h"
+#include "Report.h"
 
 // Papyrus Long String Fix.
 //
@@ -33,6 +34,11 @@
 // does that init on SE/VR, so Reserve hands the loop exactly what the game's own step hands it. Patched only when the
 // prologue, the reserve step and the reader call (ID 97939) match byte for byte; otherwise the function is logged for
 // the author and nothing is patched.
+//
+// 1.2.0: after each load that repaired long strings, Report.cpp names them in the log (index, length, the start of the
+// text, and the script variable, property or array that holds each one, with its object and plugins) and shows one
+// on-screen notice (PapyrusLongStringFix.ini: bNotify). The patch sites, the byte checks and the cave are the same as
+// in 1.1.0; Reserve only passes the string's index on to the pool.
 
 namespace
 {
@@ -76,7 +82,7 @@ namespace
 	std::uintptr_t Reserve(std::uintptr_t a_list, std::uintptr_t a_chunk, std::uint32_t a_len, std::uint32_t a_index)
 	{
 		bool       big = false;
-		const auto chunk = lsf::Reserve(g_pool, a_list, a_chunk, a_len, NewChunk, big);
+		const auto chunk = lsf::Reserve(g_pool, a_list, a_chunk, a_len, NewChunk, big, a_index);
 		if (big) {
 			g_fixed.fetch_add(1, std::memory_order_relaxed);
 			logger::info("long string loaded: index {}, length {} (vanilla limit 4095)", a_index, a_len);
@@ -186,7 +192,7 @@ namespace
 		if (REL::Module::IsVR()) {
 			logger::info("VR runtime: the offsets come from public address data and the expected code from SE 1.5.97; not tested in game yet; patched only on an exact match");
 		} else {
-			logger::info("SE runtime: the expected code was read from the 1.5.97 exe; not tested in game yet; patched only on an exact match");
+			logger::info("SE runtime: the expected code was read from the 1.5.97 exe and confirmed in game on 1.5.97; patched only on an exact match");
 		}
 
 		const auto addresses = ResolveSE(a_ver);
@@ -214,8 +220,43 @@ namespace
 		g_applied = true;
 		logger::info("applied: {} +0x{:X} (0x{:X}), cave at 0x{:X}, back to +0x{:X}; strings of 4096+ characters load from a heap buffer",
 			Where(0), lsf::kSeSiteOffset, site - REL::Module::get().base() + 0x140000000, cave, lsf::kSeSiteOffset + lsf::kSeSiteSize);
-		logger::info("{} {}: the code matched the expected pattern byte for byte; please tell the author (GitHub or Nexus) that it applied on your runtime",
-			runtime, a_ver.string("."sv));
+		if (REL::Module::IsVR()) {
+			logger::info("{} {}: the code matched the expected pattern byte for byte; please tell the author (GitHub or Nexus) that it applied on your runtime",
+				runtime, a_ver.string("."sv));
+		} else {
+			logger::info("{} {}: the code matched the expected pattern byte for byte", runtime, a_ver.string("."sv));
+		}
+	}
+
+	// 1.2.0, for the report only: the game's DebugNotification and SkyrimVM's singleton, looked up without CommonLib's
+	// fatal path (AE / SE through REL::Offset2ID, VR by the offsets of the VR Address Library's database.csv rows 52050
+	// and 514315). A missing one turns that part of the report off, never the fix.
+	std::array<std::uintptr_t, 2> ResolveReport(const REL::Version& a_ver)
+	{
+		const auto base = REL::Module::get().base();
+		if (REL::Module::IsVR()) {
+			if (a_ver != REL::Version(lsf::kVRVersion)) {
+				return {};
+			}
+			return { base + lsf::kVRReportOffsets[0], base + lsf::kVRReportOffsets[1] };
+		}
+		const auto&     ids = REL::Module::IsAE() ? lsf::kAEReportIDs : lsf::kSeReportIDs;
+		const auto      file = std::format("Data/SKSE/Plugins/{}-{}.bin", REL::Module::IsAE() ? "versionlib"sv : "version"sv, a_ver.string());
+		std::error_code ec;
+		if (!std::filesystem::exists(file, ec)) {
+			return {};
+		}
+		const REL::Offset2ID          table;
+		const auto                    found = lsf::FindIDs(table, ids);
+		std::array<std::uintptr_t, 2> addresses{};
+		for (std::size_t i = 0; i < found.size(); ++i) {
+			if (found[i] == 0) {
+				logger::info("report: Address Library ID {} is not in this game's address library; the report has less detail", ids[i]);
+			} else {
+				addresses[i] = base + found[i];
+			}
+		}
+		return addresses;
 	}
 
 	void Install()
@@ -266,6 +307,10 @@ namespace
 			if (g_applied) {
 				logger::info("save load finished: fixed {} long strings ({})", g_fixed.load(std::memory_order_relaxed),
 					a_msg->data ? "loaded"sv : "load failed"sv);
+				try {
+					lsf::report::Report(g_pool.Snapshot(), a_msg->data != nullptr);
+				} catch (...) {
+				}
 			}
 			break;
 		default:
@@ -280,6 +325,10 @@ SKSE_PLUGIN_LOAD(const SKSE::LoadInterface* a_skse)
 	SetupLog();
 	logger::info("{} {} loading", kName, SKSE::GetPluginVersion().string("."sv));
 	Install();
+	if (g_applied) {
+		const auto report = ResolveReport(REL::Module::get().version());
+		lsf::report::Init(report[0], report[1]);
+	}
 	if (const auto messaging = SKSE::GetMessagingInterface()) {
 		messaging->RegisterListener(OnMessage);
 	}

@@ -56,16 +56,54 @@ at `SkyrimSE.exe+12515D4` (`97939+0x44`, `mov byte ptr [rbp+rcx], 0`, RBP = the 
 Log: `Documents/My Games/Skyrim Special Edition/SKSE/PapyrusLongStringFix.log`.
 
 - `applied: ID 104661 +0x296 ...`: the fix is active.
-- `long string loaded: index N, length L (vanilla limit 4095)`: one line per long string in the save being loaded
-  (the index and the length, never the text). Each one would have been the crash.
-- `save load finished: fixed N long strings (loaded)`: after every load. `fixed 0` is the normal case.
+- `long string loaded: index N, length L (vanilla limit 4095)`: one line per long string in the save being loaded,
+  while it loads. Each one would have been the crash.
+- `save load finished: fixed N long strings (loaded)`: after every load. `fixed 0` is the normal case. From 1.2.0,
+  when N is not 0, the lines after it say which scripts hold the strings (see "Which mod's string?" below), and an
+  on-screen notice says it once per load.
 - `freed N long string buffer(s) of the last load`: on the next load or new game.
 - `not applied ...`: your game's code is different. Nothing was changed. If it says `(bytes differ)`, the next
   lines hold the bytes found (on SE / VR, the whole loader function between `code dump for the author` and
   `code dump end`); please send us the log.
-- SE / VR only: `SE runtime: ...` / `VR runtime: ...` first, and after `applied: ID 97931 +0x107 ...` (VR:
-  `applied: offset 0x12ABA50 +0x107 ...`) a line asking you to tell us it applied on your runtime. SE 1.5.97 is confirmed in game by BlockCode (20 Dec);
-  VR has not been tested in game yet, so on VR please do.
+- SE / VR only: `SE runtime: ...` / `VR runtime: ...` first, then `applied: ID 97931 +0x107 ...` (VR:
+  `applied: offset 0x12ABA50 +0x107 ...`). SE 1.5.97 is confirmed in game by BlockCode (20 Dec). VR has not been
+  tested in game yet, so on VR the log asks you to tell us that it applied: please do.
+
+## Which mod's string? (from 1.2.0)
+
+After a load in which the fix repaired long strings, the game shows one notice:
+
+```
+Papyrus Long String Fix repaired 2 long strings in this save (biggest: SomeQuestScript.ChatHistory (SomeMod.esp)). See the log.
+```
+
+The log then lists each long string, for example:
+
+```
+owners: searched the variables, properties and string arrays of 41873 bound script(s)
+long string 1 of 2: table index 18734, 7804 characters, starts "{\"entries\":[{\"speaker\":\"Lydia\",\"text\":..."
+  held by script SomeQuestScript, property ChatHistory, on Quest 0A012345 SomeQuest (record in: SomeMod.esp)
+```
+
+What it can and cannot find:
+
+- The fix steps in while the save's string table is read. At that moment a string is only an index, a length and its
+  text: no script has been read yet. So the owners are looked up after the load, when every script is bound again.
+- Found: a script variable, an auto property or an element of a string array, on any bound script. The line names the
+  script, the variable or property, the element, and what the script is attached to: a quest, reference or other
+  record (with the plugins that hold it), an alias and its quest, or a magic effect and its spell.
+- Not found, and the log says so: a string held only by a function that was running when the game saved (an argument
+  or local variable), or by an object that is no longer bound. The start of the text usually tells which mod wrote it.
+- PapyrusUtil (StorageUtil, JsonUtil) and JContainers keep their values in their own co-save or files, not in this
+  table, so they never cause this crash. If a script copied such a value into a variable, that variable is named.
+
+`PapyrusLongStringFix.ini` (optional, in `Data/SKSE/Plugins`):
+
+- `bNotify=true`: the notice; `false` turns it off. The log is written either way.
+- `iLogTextChars=60`: how many characters of each string's start the log shows; `0` shows none (set it to 0 before you
+  post a log if your scripts keep private text, such as chat lines).
+
+Without the ini, these defaults apply.
 
 ## Runtime coverage
 
@@ -99,7 +137,7 @@ and logs it. Not tested together in game yet: if you run both, please post your 
   to match your game. VR does not need the VR Address Library for this plugin.
 - A missing Address Library file or ID on SE is one `not applied` log line, never a crash or a message box.
 
-No esp, no settings. Safe to install at any time. To uninstall, remove the DLL: the plugin writes nothing into saves.
+No esp; an optional ini for the notice. Safe to install at any time. To uninstall, remove the DLL: the plugin writes nothing into saves.
 A save made while it was installed loads without it, unless that save itself holds a string of 4096+ characters (the
 same vanilla limit as before).
 
@@ -193,8 +231,10 @@ CommonLibSSE NG (alandtse/CommonLibVR 12.1+, which reads Address Library format 
 
 ```
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-windows-static -DCOMMONLIB_PATH=<CommonLibVR>
-cmake --build build --target PapyrusLongStringFix test_longstring
+cmake --build build --target PapyrusLongStringFix test_longstring test_report
 ```
+
+`test_report` (no arguments) checks the ini reader, the variable names, the text start and the notice line.
 
 Offline test: `test_longstring [<SkyrimSE.exe 1.7.104> <dump.bin> [<se_97931.bin> <se_dump.bin>]]`. It checks the reserve logic against the vanilla
 expression over every u16 length and 2 million random cases, and simulates the reader loop with long strings (text

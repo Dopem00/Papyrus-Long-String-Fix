@@ -2,7 +2,7 @@
 # VR 1.4.15 (one DLL; SE/VR patched only when the code matches the 1.5.97 bytes exactly).
 # Builds against a CommonLibSSE-NG checkout (alandtse/CommonLibVR, 12.1 or newer, which reads Address Library format 5).
 cmake_minimum_required(VERSION 3.24.0)
-project(PapyrusLongStringFix VERSION 1.1.0 LANGUAGES CXX)
+project(PapyrusLongStringFix VERSION 1.2.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -25,7 +25,7 @@ add_commonlibsse_plugin(PapyrusLongStringFix
 	AUTHOR "Dopem"
 	VERSION ${PROJECT_VERSION}
 	USE_ADDRESS_LIBRARY
-	SOURCES src/main.cpp
+	SOURCES src/main.cpp src/Report.cpp
 )
 target_precompile_headers(PapyrusLongStringFix PRIVATE src/PCH.h)
 # the version resource (FileVersion / ProductVersion = project(VERSION))
@@ -47,3 +47,8 @@ target_include_directories(test_longstring PRIVATE src)
 find_path(XBYAK_INCLUDE_DIR xbyak/xbyak.h REQUIRED)
 target_include_directories(test_longstring PRIVATE ${XBYAK_INCLUDE_DIR})
 target_compile_options(test_longstring PRIVATE /permissive- /EHsc /utf-8 /W4)
+
+# offline unit test (no game): the ini, the names, the text start and the notice line of the report (1.2.0)
+add_executable(test_report EXCLUDE_FROM_ALL tests/test_report.cpp)
+target_include_directories(test_report PRIVATE src)
+target_compile_options(test_report PRIVATE /permissive- /EHsc /utf-8 /W4)

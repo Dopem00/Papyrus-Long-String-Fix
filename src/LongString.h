@@ -48,11 +48,14 @@ namespace lsf
 	class ShadowPool
 	{
 	public:
-		// a shadow chunk whose cur/end frame a buffer of a_len + 1 bytes; 0 when out of memory
-		std::uintptr_t MakeBig(std::uint32_t a_len)
+		// a shadow chunk whose cur/end frame a buffer of a_len + 1 bytes; 0 when out of memory. a_index = the string's
+		// index in the save's string table (1.2.0: for the report after the load)
+		std::uintptr_t MakeBig(std::uint32_t a_len, std::uint32_t a_index = 0)
 		{
 			const std::size_t size = static_cast<std::size_t>(a_len) + 1;
 			Entry e;
+			e.index = a_index;
+			e.length = a_len;
 			e.shadow.reset(new (std::nothrow) std::uint8_t[kChunkSize]());
 			e.text.reset(new (std::nothrow) std::uint8_t[size]());
 			if (!e.shadow || !e.text) {
@@ -99,11 +102,33 @@ namespace lsf
 			return entries_.size();
 		}
 
+		// 1.2.0: the long strings of the last load, in load order. text points into the pool's own buffer (len + 1 bytes,
+		// filled and ended by the game's reader once the load is done) and stays valid until Clear.
+		struct Info
+		{
+			std::uint32_t       index;
+			std::uint32_t       length;
+			const std::uint8_t* text;
+		};
+
+		std::vector<Info> Snapshot() const
+		{
+			std::lock_guard   l{ lock_ };
+			std::vector<Info> out;
+			out.reserve(entries_.size());
+			for (const auto& e : entries_) {
+				out.push_back({ e.index, e.length, e.text.get() });
+			}
+			return out;
+		}
+
 	private:
 		struct Entry
 		{
 			std::unique_ptr<std::uint8_t[]> shadow;
 			std::unique_ptr<std::uint8_t[]> text;
+			std::uint32_t                   index = 0;
+			std::uint32_t                   length = 0;
 		};
 
 		mutable std::mutex lock_;
@@ -111,9 +136,11 @@ namespace lsf
 	};
 
 	// the cave's body: rsi = the chunk list, rbp = the current chunk, bx = the length; returns the new rbp.
-	// a_newChunk(list) is ID 104744. a_big is set when the string got a shadow chunk.
+	// a_newChunk(list) is ID 104744. a_big is set when the string got a shadow chunk. a_index = the string's index in
+	// the table, kept with its buffer.
 	template <class NewChunk>
-	std::uintptr_t Reserve(ShadowPool& a_pool, std::uintptr_t a_list, std::uintptr_t a_chunk, std::uint32_t a_len, NewChunk&& a_newChunk, bool& a_big)
+	std::uintptr_t Reserve(ShadowPool& a_pool, std::uintptr_t a_list, std::uintptr_t a_chunk, std::uint32_t a_len, NewChunk&& a_newChunk, bool& a_big,
+		std::uint32_t a_index = 0)
 	{
 		a_big = false;
 		const bool    shadow = a_pool.IsShadow(a_chunk);
@@ -133,7 +160,7 @@ namespace lsf
 			{
 				// a fresh vanilla chunk first, so the list and its count move exactly as the game would move them
 				const auto fresh = a_newChunk(a_list);
-				const auto big = a_pool.MakeBig(a_len);
+				const auto big = a_pool.MakeBig(a_len, a_index);
 				if (!big) {
 					return fresh;  // out of memory: the game's own path
 				}
@@ -283,6 +310,12 @@ namespace lsf
 	// only mean "not applied" plus the dump: the byte check proves the function and both call targets.
 	inline constexpr std::array<std::uint64_t, 3>  kVROffsets{ 0x12ABA50, 0x12B0070, 0x12ABFF0 };
 	inline constexpr std::array<std::uint16_t, 4> kVRVersion{ 1, 4, 15, 0 };
+
+	// 1.2.0, the report only (never the fix): the game's DebugNotification and SkyrimVM's singleton pointer
+	// (CommonLib's RELOCATION_IDs; VR from the VR Address Library's database.csv rows 52050 and 514315)
+	inline constexpr std::array<std::uint64_t, 2> kAEReportIDs{ 52933, 400475 };
+	inline constexpr std::array<std::uint64_t, 2> kSeReportIDs{ 52050, 514315 };
+	inline constexpr std::array<std::uint64_t, 2> kVRReportOffsets{ 0x908170, 0x1F889D8 };
 
 	// the offsets of a_ids in an (id, offset) table such as REL::Offset2ID; 0 = not in the table. Reading such a table
 	// never fails on a missing ID, REL::ID does.

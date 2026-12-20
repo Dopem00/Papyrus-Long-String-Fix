@@ -122,7 +122,7 @@ namespace
 			}
 			// +0x296: the patched reserve step
 			bool big = false;
-			rbp = lsf::Reserve(a_pool, 0, rbp, len, newChunk, big);
+			rbp = lsf::Reserve(a_pool, 0, rbp, len, newChunk, big, static_cast<std::uint32_t>(i));
 			a_bigCount += big;
 			if (!a_list.Owns(rbp) && !a_pool.IsShadow(rbp)) {
 				std::printf("rbp is neither a list chunk nor a shadow at string %zu\n", i);
@@ -259,6 +259,21 @@ namespace
 				}
 			}
 			Check(true, "no shadow in the chunk list");
+
+			// 1.2.0: what the report reads after the load: each long string's table index, length and the text in its
+			// buffer, in load order
+			const auto snapshot = pool.Snapshot();
+			bool       same = snapshot.size() == 10;
+			std::size_t k = 0;
+			for (std::size_t i = 0; same && i < s.size(); ++i) {
+				if (lsf::FitsChunk(static_cast<std::uint32_t>(s[i].size()))) {
+					continue;
+				}
+				const auto& info = snapshot[k++];
+				same = info.index == i && info.length == s[i].size() &&
+				       std::string(reinterpret_cast<const char*>(info.text)) == s[i];
+			}
+			Check(same && k == 10, "Snapshot: index, length and text of every long string, in load order");
 		}
 		Check(pool.Clear() == 10 && pool.Size() == 0, "Clear frees every buffer (kPreLoadGame / kNewGame)");
 	}
@@ -302,6 +317,9 @@ namespace
 		Check(found[0] == 0x1250FF0 && found[1] == 0x12556D0 && found[2] == 0x1251590, "SE: FindIDs finds 97931 / 98028 / 97939");
 		const std::vector<Pair> partial{ { 97931, 0x1250FF0 }, { 97939, 0x1251590 } };
 		Check(lsf::FindIDs(partial, lsf::kSeIDs)[1] == 0, "SE: a missing ID is 0, not a crash");
+		Check(lsf::kVRReportOffsets[0] == 0x140908170 - 0x140000000 && lsf::kVRReportOffsets[1] == 0x141F889D8 - 0x140000000 &&
+				  lsf::kSeReportIDs[0] == 52050 && lsf::kSeReportIDs[1] == 514315 && lsf::kAEReportIDs[0] == 52933 && lsf::kAEReportIDs[1] == 400475,
+			"1.2.0 report: DebugNotification + SkyrimVM singleton, AE / SE IDs and VR offsets (database.csv rows 52050, 514315)");
 		Check(lsf::kVROffsets[0] == 0x1412ABA50 - 0x140000000 && lsf::kVROffsets[1] == 0x1412B0070 - 0x140000000 &&
 				  lsf::kVROffsets[2] == 0x1412ABFF0 - 0x140000000,
 			"VR: offsets == addrlib.csv's VR addresses of 97931 / 98028 / 97939");

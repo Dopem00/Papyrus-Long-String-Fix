@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.2.0
+
+The fix now says what it repaired. The patch sites, the byte checks and the cave are unchanged from 1.1.0.
+
+- After a load that repaired long strings, the log lists each one: its table index, its length, the start of its text,
+  and the script variable, property or string array element that holds it, with the record it is attached to (quest,
+  reference, alias and quest, or magic effect and spell) and that record's plugins. A string that only a running
+  function held at save time is listed as not found, with its text start.
+- One on-screen notice per such load: "Papyrus Long String Fix repaired N long strings in this save (biggest: <owner>).
+  See the log."
+- Optional `PapyrusLongStringFix.ini`: `bNotify` (default true) and `iLogTextChars` (default 60, 0 = no text in the
+  log). Missing = defaults.
+- The owners are read after the load from the VM's bound scripts, with plain reads and virtual calls only, under SEH
+  and a bounded lock; DebugNotification and the VM singleton are looked up without the fatal Address Library path (AE
+  52933 / 400475, SE 52050 / 514315, VR offsets 0x908170 / 0x1F889D8). A missing one only turns that part off.
+- SE 1.5.97: the log now says "confirmed in game" (BlockCode, 20 Dec) and no longer asks to report it. VR 1.4.15 still
+  asks.
+- Tests: test_longstring 45 (+2: the pool's snapshot of index, length and text; the report's IDs and offsets),
+  test_report 23 (new).
+
 ## 1.1.0
 
 Skyrim SE 1.5.97 and VR 1.4.15 support, in the same DLL. AE behaviour, the AE patch and the AE log lines are unchanged.
