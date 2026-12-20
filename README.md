@@ -250,8 +250,9 @@ cmake --build build --target PapyrusLongStringFix test_longstring test_report
 
 `test_report [<src/Report.cpp>]` (run from the repo root, or give the path) checks the ini reader, the variable names,
 the text start and the notice line, and that no owner is read while the VM's script lock is held: the search order
-with a fake lock, and the lock part of `src/Report.cpp` itself (no type ID, handle policy or editor ID call in it;
-`IsHandleObjectAvailable` before `GetObjectForHandle`).
+with a fake lock (also: a search that throws still gives the lock back), and the lock part and the search step of
+`src/Report.cpp` itself, found by function name with the comments left out (no type ID, handle policy or editor ID
+call in them; `IsHandleObjectAvailable` before `GetObjectForHandle`).
 
 Offline test: `test_longstring [<SkyrimSE.exe 1.7.104> <dump.bin> [<se_97931.bin> <se_dump.bin>]]`. It checks the reserve logic against the vanilla
 expression over every u16 length and 2 million random cases, and simulates the reader loop with long strings (text

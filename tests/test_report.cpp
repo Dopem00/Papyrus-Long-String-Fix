@@ -1,6 +1,7 @@
 // Papyrus Long String Fix - SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE and NOTICE)
 // Offline unit test, no game: the report's ini reader, names, text start and notice line (src/Report.h, 1.2.0), and
-// that no owner is read while the VM's script lock is held (round 2).
+// that no owner is read while the VM's script lock is held (round 2), and that the lock is given back on an exception
+// (round 3).
 //   cl /std:c++latest /EHsc /W4 /nologo /I src tests\test_report.cpp /Fe:test_report.exe && test_report.exe src\Report.cpp
 #include "Report.h"
 
@@ -10,7 +11,9 @@
 
 #include <cstdio>
 #include <fstream>
+#include <regex>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -163,22 +166,112 @@ namespace
 			const bool ran = lsf::SearchThenResolve(lock, [&]() { ++steps; }, [&]() { ++steps; });
 			Check(!ran && steps == 0 && !lock.held, "lock not taken: neither the search nor the owner read runs");
 		}
+		{
+			// round 3: a search that throws a C++ exception gives the lock back, and the exception still reaches the caller
+			FakeLock      lock;
+			int           resolved = 0;
+			bool          caught = false;
+			volatile bool fail = true;  // read at run time, so the compiler does not call the owner read unreachable
+			const auto    search = [&]() {
+				if (fail) {
+					throw std::runtime_error("search failed");
+				}
+			};
+			try {
+				lsf::SearchThenResolve(lock, search, [&]() { ++resolved; });
+			} catch (const std::runtime_error&) {
+				caught = true;
+			}
+			Check(lock.taken == 1 && !lock.held, "a search that throws: the lock is given back");
+			Check(caught && resolved == 0, "a search that throws: the exception reaches the caller, the owner read does not run");
+		}
 	}
 
-	std::string Between(const std::string& a_text, const std::string& a_from, const std::string& a_to)
+	// round 3: the source without its comments, so a comment that names a call neither fails nor passes a check. String
+	// and character literals are kept as they are (a "//" inside one is not a comment).
+	std::string StripComments(const std::string& a_text)
 	{
-		const auto from = a_text.find(a_from);
-		const auto to = from == std::string::npos ? std::string::npos : a_text.find(a_to, from);
+		std::string out;
+		out.reserve(a_text.size());
+		for (std::size_t i = 0; i < a_text.size(); ++i) {
+			const char c = a_text[i];
+			const char next = i + 1 < a_text.size() ? a_text[i + 1] : '\0';
+			if (c == '/' && next == '/') {
+				while (i < a_text.size() && a_text[i] != '\n') {
+					++i;
+				}
+				if (i < a_text.size()) {
+					out += '\n';
+				}
+			} else if (c == '/' && next == '*') {
+				const auto end = a_text.find("*/", i + 2);
+				i = end == std::string::npos ? a_text.size() : end + 1;
+				out += ' ';
+			} else if (c == '"' || c == '\'') {
+				out += c;
+				for (++i; i < a_text.size() && a_text[i] != c && a_text[i] != '\n'; ++i) {
+					out += a_text[i];
+					if (a_text[i] == '\\' && i + 1 < a_text.size()) {
+						out += a_text[++i];
+					}
+				}
+				if (i < a_text.size()) {
+					out += a_text[i];
+				}
+			} else {
+				out += c;
+			}
+		}
+		return out;
+	}
+
+	// where a_pattern first matches at or after a_from (npos = nowhere)
+	std::size_t Find(const std::string& a_text, const char* a_pattern, std::size_t a_from = 0)
+	{
+		if (a_from >= a_text.size()) {
+			return std::string::npos;
+		}
+		std::smatch match;
+		const std::regex pattern(a_pattern);
+		if (!std::regex_search(a_text.cbegin() + static_cast<std::ptrdiff_t>(a_from), a_text.cend(), match, pattern)) {
+			return std::string::npos;
+		}
+		return a_from + static_cast<std::size_t>(match.position(0));
+	}
+
+	// from where a_from matches up to where a_to first matches after it (empty = one of them is missing)
+	std::string Between(const std::string& a_text, const char* a_from, const char* a_to)
+	{
+		const auto from = Find(a_text, a_from);
+		const auto to = from == std::string::npos ? std::string::npos : Find(a_text, a_to, from + 1);
 		return to == std::string::npos ? std::string() : a_text.substr(from, to - from);
 	}
 
-	bool Has(const std::string& a_text, const char* a_what)
+	bool Has(const std::string& a_text, const char* a_pattern)
 	{
-		return a_text.find(a_what) != std::string::npos;
+		return Find(a_text, a_pattern) != std::string::npos;
 	}
 
-	// round 2: src/Report.cpp itself, so the order the fake proves is the order the plugin uses. The scan part (run
-	// under the lock) makes no owner read; the owner reads sit after it; Scan reads the owners only in its resolve step.
+	// the owner reads: none may sit in a part that runs under the lock ("ReadOwner" also matches ReadOwners)
+	constexpr const char* kOwnerCalls[] = { "GetTypeIDForScriptObject", "HandleIsType", "IsHandleObjectAvailable", "GetObjectForHandle",
+		"GetFormEditorID", "FormLabel", "FileName", "FileChain", "handlePolicy", "ReadOwner" };
+
+	bool NoOwnerCall(const std::string& a_part, const char* a_where)
+	{
+		bool clean = true;
+		for (const auto call : kOwnerCalls) {
+			if (Has(a_part, (std::string("\\b") + call).c_str())) {
+				clean = false;
+				std::printf("  %s: %s\n", a_where, call);
+			}
+		}
+		return clean;
+	}
+
+	// round 2, made sturdier in round 3: src/Report.cpp itself, so the order the fake proves is the order the plugin
+	// uses. The parts are found by their function names, not by comments: what runs under the lock (Pend, Check,
+	// ScanObject and Collect, up to ReadOwner) and Scan's search step make no owner read; the owner reads sit from
+	// ReadOwner on; Scan reads the owners only in its resolve step.
 	void TestReportSource(const char* a_path)
 	{
 		std::ifstream in(a_path, std::ios::binary);
@@ -188,30 +281,26 @@ namespace
 		}
 		std::stringstream buffer;
 		buffer << in.rdbuf();
-		const auto source = buffer.str();
-		const auto scan = Between(source, "// ---- the scan, under the script lock", "// ---- the owners, after the script lock");
-		const auto owners = Between(source, "// ---- the owners, after the script lock", "struct ScanResult");
-		const auto scanFn = Between(source, "ScanResult Scan(", "std::string HolderLine(");
+		const auto source = StripComments(buffer.str());
+		const auto scan = Between(source, R"(\bPend\s*\()", R"(\bvoid\s+ReadOwner\s*\()");
+		const auto owners = Between(source, R"(\bvoid\s+ReadOwner\s*\()", R"(\bScanResult\s+Scan\s*\()");
+		const auto scanFn = Between(source, R"(\bScanResult\s+Scan\s*\()", R"(\bHolderLine\s*\()");
 		Check(!scan.empty() && !owners.empty() && !scanFn.empty(), "Report.cpp: the scan, owner and Scan parts are there");
-		bool clean = true;
-		for (const auto call : { "GetTypeIDForScriptObject", "HandleIsType", "IsHandleObjectAvailable", "GetObjectForHandle",
-				 "GetFormEditorID", "FormLabel(", "FileChain(", "FileName(", "ReadOwner", "handlePolicy" }) {
-			if (Has(scan, call)) {
-				clean = false;
-				std::printf("  under the lock: %s\n", call);
-			}
-		}
-		Check(clean, "Report.cpp: no owner read in the part that runs under the lock");
-		Check(Has(owners, "GetTypeIDForScriptObject") && Has(owners, "GetObjectForHandle"), "Report.cpp: the owner reads are in the after-lock part");
-		const auto isAvailable = owners.find("IsHandleObjectAvailable");
-		const auto getObject = owners.find("GetObjectForHandle(id");
+		Check(Has(scan, R"(\bvoid\s+ScanObject\s*\()") && Has(scan, R"(\bvoid\s+Collect\s*\()"),
+			"Report.cpp: ScanObject and Collect are in the part checked as under the lock");
+		Check(NoOwnerCall(scan, "under the lock"), "Report.cpp: no owner read in the part that runs under the lock");
+		Check(Has(owners, R"(\bGetTypeIDForScriptObject\b)") && Has(owners, R"(\bGetObjectForHandle\b)"),
+			"Report.cpp: the owner reads are in the after-lock part");
+		const auto isAvailable = Find(owners, R"(\bIsHandleObjectAvailable\s*\()");
+		const auto getObject = Find(owners, R"(\bGetObjectForHandle\s*\()");
 		Check(isAvailable != std::string::npos && getObject != std::string::npos && isAvailable < getObject,
 			"Report.cpp: IsHandleObjectAvailable before GetObjectForHandle");
-		const auto search = Between(scanFn, "const auto search", "const auto resolve");
-		const auto resolve = Between(scanFn, "const auto resolve", "SearchThenResolve(");
-		Check(!search.empty() && !Has(search, "ReadOwners(") && Has(resolve, "ReadOwners(") && Has(scanFn, "SearchThenResolve(lock, search, resolve)"),
+		const auto search = Between(scanFn, R"(\bauto\s+search\s*=)", R"(\bauto\s+resolve\s*=)");
+		const auto resolve = Between(scanFn, R"(\bauto\s+resolve\s*=)", R"(\bSearchThenResolve\s*\()");
+		Check(!search.empty() && NoOwnerCall(search, "in the search step"), "Report.cpp: no owner read in Scan's search step");
+		Check(Has(resolve, R"(\bReadOwners\s*\()") && Has(scanFn, R"(\bSearchThenResolve\s*\(\s*lock\s*,\s*search\s*,\s*resolve\s*\))"),
 			"Report.cpp: Scan reads the owners only in the step after the lock");
-		Check(!Has(Between(source, "ScanResult Scan(", "const auto search"), "attachedScripts.size()"),
+		Check(!Has(Between(source, R"(\bScanResult\s+Scan\s*\()", R"(\bauto\s+search\s*=)"), R"(attachedScripts\s*\.\s*size\s*\()"),
 			"Report.cpp: the list size is not read before the lock");
 	}
 }

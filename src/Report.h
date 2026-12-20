@@ -165,15 +165,22 @@ namespace lsf
 	// The order of one search. Under the lock only the list and the variables are read (a_read); each match keeps its
 	// handle and class names in a PendingOwner. The owner reads (the VM's type IDs, the handle policy, editor IDs), which
 	// take other locks, run in a_resolve after the lock is given back, so the search never waits on another lock while it
-	// holds the script lock. false = the lock was not taken, and neither step ran.
+	// holds the script lock. false = the lock was not taken, and neither step ran. The lock is given back by a scope guard
+	// (round 3), so a C++ exception out of a_read still releases it on its way to the caller; a_resolve then does not run.
 	template <class Lock, class Read, class Resolve>
 	bool SearchThenResolve(Lock& a_lock, Read&& a_read, Resolve&& a_resolve)
 	{
 		if (!a_lock.TryLock()) {
 			return false;
 		}
-		a_read();
-		a_lock.Unlock();
+		{
+			struct Unlock
+			{
+				Lock& lock;
+				~Unlock() { lock.Unlock(); }
+			} unlock{ a_lock };
+			a_read();
+		}
 		a_resolve();
 		return true;
 	}

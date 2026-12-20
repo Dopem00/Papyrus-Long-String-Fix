@@ -20,11 +20,15 @@ The fix now says what it repaired. The patch sites, the byte checks and the cave
   handle and class names; the owner reads (type IDs, the handle policy, editor IDs), which take other locks, run after
   the lock is given back. The handle policy is asked IsHandleObjectAvailable before GetObjectForHandle, as
   Object::Resolve does. The list's size is read under the lock.
+- The script lock is given back by a scope guard, so it is released on every way out of the search step, a C++
+  exception included (the exception then goes on to the caller, and the owner reads do not run). Nothing new runs
+  under the lock, and players see no change.
 - SE 1.5.97: the log now says "confirmed in game" (BlockCode, 20 Dec) and no longer asks to report it. VR 1.4.15 still
   asks.
 - Tests: test_longstring 45 (+2: the pool's snapshot of index, length and text; the report's IDs and offsets),
-  test_report 36 (new; 13 of them check that no owner is read under the script lock: the search order with a
-  fake lock, and the lock part of src/Report.cpp itself).
+  test_report 40 (new; 17 of them check the script lock: the search order with a fake lock, a search that throws
+  gives the lock back, and the lock part and the search step of src/Report.cpp itself, found by function name with
+  the comments left out).
 
 ## 1.1.0
 
