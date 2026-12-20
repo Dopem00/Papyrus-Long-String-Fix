@@ -48,7 +48,8 @@ find_path(XBYAK_INCLUDE_DIR xbyak/xbyak.h REQUIRED)
 target_include_directories(test_longstring PRIVATE ${XBYAK_INCLUDE_DIR})
 target_compile_options(test_longstring PRIVATE /permissive- /EHsc /utf-8 /W4)
 
-# offline unit test (no game): the ini, the names, the text start and the notice line of the report (1.2.0)
+# offline unit test (no game): the ini, the names, the text start and the notice line of the report (1.2.0), and that
+# no owner is read under the VM's script lock (run it with the path of src/Report.cpp, or from the repo root)
 add_executable(test_report EXCLUDE_FROM_ALL tests/test_report.cpp)
 target_include_directories(test_report PRIVATE src)
 target_compile_options(test_report PRIVATE /permissive- /EHsc /utf-8 /W4)

@@ -97,13 +97,27 @@ What it can and cannot find:
 - PapyrusUtil (StorageUtil, JsonUtil) and JContainers keep their values in their own co-save or files, not in this
   table, so they never cause this crash. If a script copied such a value into a variable, that variable is named.
 
-`PapyrusLongStringFix.ini` (optional, in `Data/SKSE/Plugins`):
+- Owners are looked up in two steps: under the VM's script lock the plugin only reads the variables and notes which
+  object holds a match; it gives the lock back before it asks the game what that object is (a quest, an alias, a magic
+  effect). An object the game no longer has loaded is named by its handle, with "its object is no longer loaded".
+
+### Settings (optional ini)
+
+The download has no ini, so a mod manager update never overwrites your edits. Without one, these defaults apply. To
+change them, create `Data/SKSE/Plugins/PapyrusLongStringFix.ini` (in MO2: in its own mod or in overwrite), or copy
+[`PapyrusLongStringFix.ini`](PapyrusLongStringFix.ini) from this repository:
+
+```ini
+[Report]
+bNotify=true
+iLogTextChars=60
+```
 
 - `bNotify=true`: the notice; `false` turns it off. The log is written either way.
 - `iLogTextChars=60`: how many characters of each string's start the log shows; `0` shows none (set it to 0 before you
   post a log if your scripts keep private text, such as chat lines).
 
-Without the ini, these defaults apply.
+The log's `report:` line says whether the ini was read.
 
 ## Runtime coverage
 
@@ -137,7 +151,7 @@ and logs it. Not tested together in game yet: if you run both, please post your 
   to match your game. VR does not need the VR Address Library for this plugin.
 - A missing Address Library file or ID on SE is one `not applied` log line, never a crash or a message box.
 
-No esp; an optional ini for the notice. Safe to install at any time. To uninstall, remove the DLL: the plugin writes nothing into saves.
+No esp; an optional ini for the notice (not in the download, see "Settings"). Safe to install at any time. To uninstall, remove the DLL: the plugin writes nothing into saves.
 A save made while it was installed loads without it, unless that save itself holds a string of 4096+ characters (the
 same vanilla limit as before).
 
@@ -234,7 +248,10 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=<
 cmake --build build --target PapyrusLongStringFix test_longstring test_report
 ```
 
-`test_report` (no arguments) checks the ini reader, the variable names, the text start and the notice line.
+`test_report [<src/Report.cpp>]` (run from the repo root, or give the path) checks the ini reader, the variable names,
+the text start and the notice line, and that no owner is read while the VM's script lock is held: the search order
+with a fake lock, and the lock part of `src/Report.cpp` itself (no type ID, handle policy or editor ID call in it;
+`IsHandleObjectAvailable` before `GetObjectForHandle`).
 
 Offline test: `test_longstring [<SkyrimSE.exe 1.7.104> <dump.bin> [<se_97931.bin> <se_dump.bin>]]`. It checks the reserve logic against the vanilla
 expression over every u16 length and 2 million random cases, and simulates the reader loop with long strings (text

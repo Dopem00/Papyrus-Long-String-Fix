@@ -11,14 +11,20 @@ The fix now says what it repaired. The patch sites, the byte checks and the cave
 - One on-screen notice per such load: "Papyrus Long String Fix repaired N long strings in this save (biggest: <owner>).
   See the log."
 - Optional `PapyrusLongStringFix.ini`: `bNotify` (default true) and `iLogTextChars` (default 60, 0 = no text in the
-  log). Missing = defaults.
+  log). Missing = defaults. The download does not include it, so a mod manager update never overwrites a player's
+  edits; the README and the repository's sample file show the keys.
 - The owners are read after the load from the VM's bound scripts, with plain reads and virtual calls only, under SEH
   and a bounded lock; DebugNotification and the VM singleton are looked up without the fatal Address Library path (AE
   52933 / 400475, SE 52050 / 514315, VR offsets 0x908170 / 0x1F889D8). A missing one only turns that part off.
+- Two steps around the VM's script lock: under it, only the scripts' variables are read, and a match keeps its object's
+  handle and class names; the owner reads (type IDs, the handle policy, editor IDs), which take other locks, run after
+  the lock is given back. The handle policy is asked IsHandleObjectAvailable before GetObjectForHandle, as
+  Object::Resolve does. The list's size is read under the lock.
 - SE 1.5.97: the log now says "confirmed in game" (BlockCode, 20 Dec) and no longer asks to report it. VR 1.4.15 still
   asks.
 - Tests: test_longstring 45 (+2: the pool's snapshot of index, length and text; the report's IDs and offsets),
-  test_report 23 (new).
+  test_report 36 (new; 13 of them check that no owner is read under the script lock: the search order with a
+  fake lock, and the lock part of src/Report.cpp itself).
 
 ## 1.1.0
 

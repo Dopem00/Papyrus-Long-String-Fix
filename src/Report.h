@@ -5,6 +5,7 @@
 #include "LongString.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <charconv>
 #include <cstddef>
@@ -148,6 +149,33 @@ namespace lsf
 		return std::string("Papyrus Long String Fix repaired ") + std::to_string(a_count) +
 		       (a_count == 1 ? " long string in this save (biggest: " : " long strings in this save (biggest: ") + std::string(a_biggest) +
 		       "). See the log.";
+	}
+
+	// An owner found under the script lock and read after it (round 2): the object's handle and its class names, from the
+	// script itself up (the string pool's own pointers, so nothing is copied or counted under the lock).
+	constexpr std::size_t kMaxClassChain = 64;
+
+	struct PendingOwner
+	{
+		std::uint64_t                           handle{ 0 };
+		std::array<const char*, kMaxClassChain> classes{};
+		std::size_t                             depth{ 0 };
+	};
+
+	// The order of one search. Under the lock only the list and the variables are read (a_read); each match keeps its
+	// handle and class names in a PendingOwner. The owner reads (the VM's type IDs, the handle policy, editor IDs), which
+	// take other locks, run in a_resolve after the lock is given back, so the search never waits on another lock while it
+	// holds the script lock. false = the lock was not taken, and neither step ran.
+	template <class Lock, class Read, class Resolve>
+	bool SearchThenResolve(Lock& a_lock, Read&& a_read, Resolve&& a_resolve)
+	{
+		if (!a_lock.TryLock()) {
+			return false;
+		}
+		a_read();
+		a_lock.Unlock();
+		a_resolve();
+		return true;
 	}
 }
 

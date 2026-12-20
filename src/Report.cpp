@@ -14,8 +14,10 @@
 //
 // It then walks the VM's attached scripts (VirtualMachine::attachedScripts, under its own lock) and every string
 // variable, property and string array element of each script, and compares them with the long strings (case-
-// insensitive, as the game's string pool is). A match names the script, the variable or property, the array element,
-// and the object it is bound to: a form (quest, reference, ...) with its plugins, an alias with its quest, or a magic
+// insensitive, as the game's string pool is). Under that lock a match keeps only its object's handle and class names;
+// what the object is gets asked after the lock is given back (SearchThenResolve), because those calls take other locks
+// of the VM and the game. A match names the script, the variable or property, the array element, and the object it
+// is bound to: a form (quest, reference, ...) with its plugins, an alias with its quest, or a magic
 // effect with its spell. Not findable this way, and said so in the log: a string held only by a function that was
 // running when the game saved (its arguments and local variables live in the saved stacks, which have no names here),
 // or by an object no longer bound to anything. PapyrusUtil StorageUtil / JsonUtil and JContainers values are not in
@@ -36,6 +38,7 @@ namespace lsf::report
 
 		constexpr std::uint32_t kMinLength = 0x1000;  // the long strings are 4096+ characters
 		constexpr std::size_t   kMaxHolders = 8;      // holders listed per string; more are counted
+		constexpr std::size_t   kNoOwner = static_cast<std::size_t>(-1);
 
 		ShowHUDMessage_t g_showHUDMessage{ nullptr };
 		RE::SkyrimVM**   g_vmSingleton{ nullptr };
@@ -43,12 +46,13 @@ namespace lsf::report
 
 		struct Holder
 		{
-			std::string script;
-			std::string variable;
-			std::int64_t element{ -1 };  // the array element, -1 for a plain variable
-			std::string owner;
-			std::string plugin;  // the owner's first plugin, for the notice
-			std::string chain;   // all plugins of the owner's record
+			std::string  script;
+			std::string  variable;
+			std::int64_t element{ -1 };          // the array element, -1 for a plain variable
+			std::size_t  ownerSlot{ kNoOwner };  // the object's pending owner, read after the lock
+			std::string  owner;
+			std::string  plugin;  // the owner's first plugin, for the notice
+			std::string  chain;   // all plugins of the owner's record
 		};
 
 		struct Long
@@ -97,61 +101,27 @@ namespace lsf::report
 			return editorID.empty() ? std::format("{:08X}", a_form->GetFormID()) : std::format("{:08X} {}", a_form->GetFormID(), editorID);
 		}
 
-		// ---- the scan, under SEH ----
+		// ---- the scan, under the script lock and SEH: plain reads only, no owner reads ----
 
 		struct ScanContext
 		{
-			VM*                         vm{ nullptr };
-			RE::VMHandle                handle{ 0 };
-			RE::BSScript::Object*       object{ nullptr };
-			std::vector<Long>*          longs{ nullptr };
-			std::string                 owner;  // filled on the object's first match
-			std::string                 plugin;
-			std::string                 chain;
-			bool                        ownerRead{ false };
+			RE::VMHandle               handle{ 0 };
+			RE::BSScript::Object*      object{ nullptr };
+			std::vector<Long>*         longs{ nullptr };
+			std::vector<PendingOwner>* pending{ nullptr };
+			std::size_t                slot{ kNoOwner };  // the object's pending owner, made on its first match
 		};
 
-		// the object the script is bound to, through the VM's handle policy (virtual calls only)
-		void ReadOwner(ScanContext& a_ctx)
+		// the handle and the class names from the script itself up, for the owner read after the lock
+		std::size_t Pend(ScanContext& a_ctx)
 		{
-			a_ctx.ownerRead = true;
-			// the first class, from the script itself up, that is a native type the handle is of ("Actor", "Quest",
-			// "ReferenceAlias", "ActiveMagicEffect", ...); a script's own class has no type ID, and "Form" is too far up
-			const auto   policy = a_ctx.vm->handlePolicy;
-			RE::VMTypeID typeID{ 0 };
-			void*        bound = nullptr;
-			std::string  rootName;
-			int          depth = 0;
-			for (auto type = a_ctx.object->type.get(); policy && type && depth < 64; type = type->GetParent(), ++depth) {
-				RE::VMTypeID id{ 0 };
-				if (a_ctx.vm->GetTypeIDForScriptObject(type->name, id) && policy->HandleIsType(id, a_ctx.handle)) {
-					typeID = id;
-					rootName = Text(type->GetName());
-					bound = policy->GetObjectForHandle(id, a_ctx.handle);
-					break;
-				}
+			PendingOwner owner;
+			owner.handle = a_ctx.handle;
+			for (auto type = a_ctx.object->type.get(); type && owner.depth < owner.classes.size(); type = type->GetParent()) {
+				owner.classes[owner.depth++] = type->name.data();
 			}
-			const RE::TESForm* form = nullptr;
-			if (!bound) {
-				a_ctx.owner = std::format("{} handle {:016X}", rootName.empty() ? "object"s : rootName, a_ctx.handle);
-			} else if (EqualNoCase(rootName, "ReferenceAlias") || EqualNoCase(rootName, "LocationAlias") || EqualNoCase(rootName, "Alias")) {
-				const auto alias = static_cast<const RE::BGSBaseAlias*>(bound);
-				form = alias->owningQuest;
-				a_ctx.owner = std::format("{} '{}' of quest {}", rootName, Text(alias->aliasName.c_str()), FormLabel(form));
-			} else if (EqualNoCase(rootName, "ActiveMagicEffect")) {
-				const auto effect = static_cast<const RE::ActiveEffect*>(bound);
-				form = effect->spell;
-				a_ctx.owner = std::format("a magic effect of {}", FormLabel(form));
-			} else if (typeID < static_cast<RE::VMTypeID>(RE::FormType::Max)) {
-				form = static_cast<const RE::TESForm*>(bound);
-				a_ctx.owner = std::format("{} {}", rootName, FormLabel(form));
-			} else {
-				a_ctx.owner = std::format("{} handle {:016X}", rootName, a_ctx.handle);
-			}
-			if (form) {
-				a_ctx.plugin = FileName(form, 0);
-				a_ctx.chain = FileChain(form);
-			}
+			a_ctx.pending->push_back(owner);
+			return a_ctx.pending->size() - 1;
 		}
 
 		void Check(ScanContext& a_ctx, const RE::BSScript::Variable& a_var, const RE::BSScript::ObjectTypeInfo* a_class,
@@ -172,16 +142,14 @@ namespace lsf::report
 					++entry.more;
 					continue;
 				}
-				if (!a_ctx.ownerRead) {
-					ReadOwner(a_ctx);
+				if (a_ctx.slot == kNoOwner) {
+					a_ctx.slot = Pend(a_ctx);
 				}
 				Holder holder;
 				holder.script = Text(a_class->GetName());
 				holder.variable = VariableLabel(Text(a_name.c_str()));
 				holder.element = a_element;
-				holder.owner = a_ctx.owner;
-				holder.plugin = a_ctx.plugin;
-				holder.chain = a_ctx.chain;
+				holder.ownerSlot = a_ctx.slot;
 				entry.holders.push_back(std::move(holder));
 			}
 		}
@@ -195,8 +163,8 @@ namespace lsf::report
 				if (!object || !object->IsConstructed() || !object->type) {
 					return;
 				}
-				std::array<const RE::BSScript::ObjectTypeInfo*, 64> chain{};
-				std::size_t                                          depth = 0;
+				std::array<const RE::BSScript::ObjectTypeInfo*, kMaxClassChain> chain{};
+				std::size_t                                                      depth = 0;
 				for (auto type = object->type.get(); type && depth < chain.size(); type = type->GetParent()) {
 					chain[depth++] = type;
 				}
@@ -228,14 +196,16 @@ namespace lsf::report
 
 		struct CollectContext
 		{
-			VM*                                                        vm{ nullptr };
+			VM*                                                          vm{ nullptr };
 			std::vector<std::pair<RE::VMHandle, RE::BSScript::Object*>>* out{ nullptr };
 		};
 
+		// under the lock, so the list's size is read only once the lock is held
 		void Collect(void* a_context)
 		{
 			auto& ctx = *static_cast<CollectContext*>(a_context);
 			try {
+				ctx.out->reserve(static_cast<std::size_t>(ctx.vm->attachedScripts.size()) * 2 + 64);
 				for (const auto& [handle, scripts] : ctx.vm->attachedScripts) {
 					for (const auto& script : scripts) {
 						if (const auto object = script.get()) {
@@ -257,6 +227,98 @@ namespace lsf::report
 			}
 		}
 
+		// ---- the owners, after the script lock is given back ----
+
+		struct OwnerContext
+		{
+			VM*                 vm{ nullptr };
+			const PendingOwner* pending{ nullptr };
+			std::string         owner;
+			std::string         plugin;
+			std::string         chain;
+		};
+
+		// the object the script is bound to, through the VM's handle policy (virtual calls only): the first class, from
+		// the script itself up, that is a native type the handle is of ("Actor", "Quest", "ReferenceAlias",
+		// "ActiveMagicEffect", ...); a script's own class has no type ID, and "Form" is too far up
+		void ReadOwner(void* a_context)
+		{
+			auto&        ctx = *static_cast<OwnerContext*>(a_context);
+			const auto&  pending = *ctx.pending;
+			const auto   policy = ctx.vm->handlePolicy;
+			const auto   handle = static_cast<RE::VMHandle>(pending.handle);
+			RE::VMTypeID typeID{ 0 };
+			void*        bound = nullptr;
+			bool         gone = false;
+			std::string  rootName;
+			for (std::size_t i = 0; policy && i < pending.depth; ++i) {
+				// the pool's pointer seen as a BSFixedString: no copy, so no reference is taken or given back
+				static_assert(sizeof(RE::BSFixedString) == sizeof(const char*));
+				const auto&  name = *reinterpret_cast<const RE::BSFixedString*>(&pending.classes[i]);
+				RE::VMTypeID id{ 0 };
+				if (ctx.vm->GetTypeIDForScriptObject(name, id) && policy->HandleIsType(id, handle)) {
+					typeID = id;
+					rootName = Text(pending.classes[i]);
+					// as Object::Resolve: a handle whose object is gone (an ended magic effect, a deleted reference) is
+					// not asked for its object
+					if (policy->IsHandleObjectAvailable(handle)) {
+						bound = policy->GetObjectForHandle(id, handle);
+					} else {
+						gone = true;
+					}
+					break;
+				}
+			}
+			const RE::TESForm* form = nullptr;
+			if (!bound) {
+				ctx.owner = std::format("{} handle {:016X}{}", rootName.empty() ? "object"s : rootName, handle,
+					gone ? " (its object is no longer loaded)"sv : ""sv);
+			} else if (EqualNoCase(rootName, "ReferenceAlias") || EqualNoCase(rootName, "LocationAlias") || EqualNoCase(rootName, "Alias")) {
+				const auto alias = static_cast<const RE::BGSBaseAlias*>(bound);
+				form = alias->owningQuest;
+				ctx.owner = std::format("{} '{}' of quest {}", rootName, Text(alias->aliasName.c_str()), FormLabel(form));
+			} else if (EqualNoCase(rootName, "ActiveMagicEffect")) {
+				const auto effect = static_cast<const RE::ActiveEffect*>(bound);
+				form = effect->spell;
+				ctx.owner = std::format("a magic effect of {}", FormLabel(form));
+			} else if (typeID < static_cast<RE::VMTypeID>(RE::FormType::Max)) {
+				form = static_cast<const RE::TESForm*>(bound);
+				ctx.owner = std::format("{} {}", rootName, FormLabel(form));
+			} else {
+				ctx.owner = std::format("{} handle {:016X}", rootName, handle);
+			}
+			if (form) {
+				ctx.plugin = FileName(form, 0);
+				ctx.chain = FileChain(form);
+			}
+		}
+
+		// one read per object that holds a long string, then each holder gets its object's owner
+		void ReadOwners(VM* a_vm, const std::vector<PendingOwner>& a_pending, std::vector<Long>& a_longs)
+		{
+			std::vector<OwnerContext> owners(a_pending.size());
+			for (std::size_t i = 0; i < a_pending.size(); ++i) {
+				auto& ctx = owners[i];
+				ctx.vm = a_vm;
+				ctx.pending = &a_pending[i];
+				if (!Guarded(ReadOwner, &ctx)) {
+					ctx.owner = std::format("handle {:016X} (could not be read)", a_pending[i].handle);
+					ctx.plugin.clear();
+					ctx.chain.clear();
+				}
+			}
+			for (auto& entry : a_longs) {
+				for (auto& holder : entry.holders) {
+					if (holder.ownerSlot < owners.size()) {
+						const auto& owner = owners[holder.ownerSlot];
+						holder.owner = owner.owner;
+						holder.plugin = owner.plugin;
+						holder.chain = owner.chain;
+					}
+				}
+			}
+		}
+
 		// the VM's BSSpinLock, taken the way BSSpinLock::Lock takes it, but given up after a_tries
 		struct SpinLock
 		{
@@ -265,7 +327,7 @@ namespace lsf::report
 		};
 		static_assert(sizeof(SpinLock) == sizeof(RE::BSSpinLock));
 
-		bool TryLock(SpinLock& a_lock, int a_tries)
+		bool TrySpin(SpinLock& a_lock, int a_tries)
 		{
 			const auto me = REX::W32::GetCurrentThreadId();
 			for (int i = 0; i < a_tries; ++i) {
@@ -278,12 +340,21 @@ namespace lsf::report
 			return false;
 		}
 
-		void Unlock(SpinLock& a_lock)
+		void ReleaseSpin(SpinLock& a_lock)
 		{
 			a_lock.owningThread = 0;
 			_mm_mfence();
 			_InterlockedCompareExchange(reinterpret_cast<volatile long*>(&a_lock.lockCount), 0, 1);
 		}
+
+		// the script lock as SearchThenResolve takes it: 500 tries of 1 ms
+		struct ScriptLock
+		{
+			SpinLock& spin;
+
+			bool TryLock() { return TrySpin(spin, 500); }
+			void Unlock() { ReleaseSpin(spin); }
+		};
 
 		struct ScanResult
 		{
@@ -302,32 +373,42 @@ namespace lsf::report
 				result.why = "the Papyrus VM was not found";
 				return result;
 			}
-			auto& lock = *reinterpret_cast<SpinLock*>(&vm->attachedScriptsLock);
-			if (lock.owningThread == REX::W32::GetCurrentThreadId()) {
+			auto& spin = *reinterpret_cast<SpinLock*>(&vm->attachedScriptsLock);
+			if (spin.owningThread == REX::W32::GetCurrentThreadId()) {
 				result.why = "the VM's script list is locked by this thread";
 				return result;
 			}
 			std::vector<std::pair<RE::VMHandle, RE::BSScript::Object*>> objects;
-			objects.reserve(static_cast<std::size_t>(vm->attachedScripts.size()) * 2 + 64);
-			if (!TryLock(lock, 500)) {
-				result.why = "the VM's script list stayed locked";
-				return result;
-			}
-			CollectContext collect{ vm, &objects };
-			const bool     listed = Guarded(Collect, &collect);
-			if (listed) {
+			std::vector<PendingOwner>                                   pending;
+			bool                                                        listed = false;
+			ScriptLock                                                  lock{ spin };
+			// under the lock: the list and the variables; after it: the owners
+			const auto search = [&]() {
+				CollectContext collect{ vm, &objects };
+				listed = Guarded(Collect, &collect);
+				if (!listed) {
+					return;
+				}
 				for (const auto& [handle, object] : objects) {
 					ScanContext ctx;
-					ctx.vm = vm;
 					ctx.handle = handle;
 					ctx.object = object;
 					ctx.longs = &a_longs;
+					ctx.pending = &pending;
 					if (!Guarded(ScanObject, &ctx)) {
 						++result.faults;
 					}
 				}
+			};
+			const auto resolve = [&]() {
+				if (listed) {
+					ReadOwners(vm, pending, a_longs);
+				}
+			};
+			if (!SearchThenResolve(lock, search, resolve)) {
+				result.why = "the VM's script list stayed locked";
+				return result;
 			}
-			Unlock(lock);
 			if (!listed) {
 				result.why = "the VM's script list could not be read (a different VM layout?)";
 				return result;
