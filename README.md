@@ -83,6 +83,14 @@ Log: `Documents/My Games/Skyrim Special Edition/SKSE/PapyrusLongStringFix.log`.
   1.4.15.0 only. The expected code is SE 1.5.97's; it is patched only on that exact match, else
   `not applied (bytes differ)` plus the bytes. Not tested in game yet: if it says not applied, send us the log.
 
+## Compatibility with Open Papyrus
+
+Compatible. Open Papyrus still hands save loading to the game's own string table reader, the code this fix patches,
+and its open pull request [#34](https://github.com/Nightfallstorm/OpenPapyrus/pull/34) shows the same crash at the
+same address with Open Papyrus 1.1.2, so the fix applies the same way. If Open Papyrus merges its own fix, the two
+won't clash: each checks the code before patching, so whichever loads first stays active and the other steps aside
+and logs it. Not tested together in game yet: if you run both, please post your `PapyrusLongStringFix.log`.
+
 ## Requirements
 
 - [SKSE64](https://skse.silverlock.org/) (VR: [SKSEVR](https://skse.silverlock.org/))
