@@ -64,8 +64,8 @@ Log: `Documents/My Games/Skyrim Special Edition/SKSE/PapyrusLongStringFix.log`.
   lines hold the bytes found (on SE / VR, the whole loader function between `code dump for the author` and
   `code dump end`); please send us the log.
 - SE / VR only: `SE runtime: ...` / `VR runtime: ...` first, and after `applied: ID 97931 +0x107 ...` (VR:
-  `applied: offset 0x12ABA50 +0x107 ...`) a line asking you to tell us it applied on your runtime. Please do: neither
-  has been tested in game yet.
+  `applied: offset 0x12ABA50 +0x107 ...`) a line asking you to tell us it applied on your runtime. SE 1.5.97 is confirmed in game by BlockCode (20 Dec);
+  VR has not been tested in game yet, so on VR please do.
 
 ## Runtime coverage
 
@@ -77,7 +77,8 @@ Log: `Documents/My Games/Skyrim Special Edition/SKSE/PapyrusLongStringFix.log`.
 - **SE 1.5.97:** IDs from public address data (Address Library), code read from the real 1.5.97 executable offline:
   the loader is ID 97931 and has the same bug. The plugin patches only if the prologue, the 63-byte reserve step and
   the reader call all match exactly; otherwise it logs `not applied (bytes differ)` plus the function's bytes and
-  changes nothing. Not tested in game yet.
+  changes nothing. Confirmed in game by BlockCode (20 Dec): 1.1.0 logged `applied: ID 97931 +0x107` and the code
+  matched byte for byte.
 - **VR 1.4.15:** addresses from the VR Address Library's public source table (the same three functions at the same
   sizes as SE). The three IDs are not in the database the VR Address Library ships, so VR uses fixed offsets, on
   1.4.15.0 only. The expected code is SE 1.5.97's; it is patched only on that exact match, else
@@ -207,3 +208,7 @@ and writes the SE patch + cave. Without it, it still runs the SE-shaped loop sim
 
 GPL-3.0-or-later (LICENSE, NOTICE, THIRD-PARTY-NOTICES.txt). Built on CommonLibSSE NG, spdlog, {fmt} and Xbyak;
 their licences are in THIRD-PARTY-NOTICES.txt.
+
+## Thanks
+
+- BlockCode: tested 1.1.0 on Skyrim SE 1.5.97 and posted the log (applied), 20 Dec 2026.
