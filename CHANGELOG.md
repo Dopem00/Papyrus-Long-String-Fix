@@ -23,6 +23,10 @@ The fix now says what it repaired. The patch sites, the byte checks and the cave
 - The script lock is given back by a scope guard, so it is released on every way out of the search step, a C++
   exception included (the exception then goes on to the caller, and the owner reads do not run). Nothing new runs
   under the lock, and players see no change.
+- Built with the shared C runtime (`/MD`, the Microsoft Visual C++ Redistributable) instead of building it into the
+  DLL. A DLL with the C runtime built in takes fiber local storage (FLS) slots, and Windows 7 and 8 allow only 128 per
+  process; when a setup runs out, the game crashes at launch. Needs the latest Visual C++ 2015-2022 Redistributable
+  (x64), which most setups already have.
 - SE 1.5.97: the log now says "confirmed in game" (BlockCode, 20 Dec) and no longer asks to report it. VR 1.4.15 still
   asks.
 - Tests: test_longstring 45 (+2: the pool's snapshot of index, length and text; the report's IDs and offsets),

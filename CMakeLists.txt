@@ -6,7 +6,9 @@ project(PapyrusLongStringFix VERSION 1.2.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+# the shared C runtime (/MD, the Visual C++ Redistributable): a DLL with the C runtime built in takes fiber local
+# storage slots, and Windows 7 and 8 have only 128 per process (1.2.0)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 
 set(COMMONLIB_PATH "" CACHE PATH "Path to an alandtse/CommonLibVR checkout, 12.1 or newer")
 if(NOT COMMONLIB_PATH)

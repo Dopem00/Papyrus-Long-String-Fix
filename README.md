@@ -149,6 +149,8 @@ and logs it. Not tested together in game yet: if you run both, please post your 
 - [SKSE64](https://skse.silverlock.org/) (VR: [SKSEVR](https://skse.silverlock.org/))
 - [Address Library for SKSE Plugins](https://www.nexusmods.com/skyrimspecialedition/mods/32444), the AE or SE version
   to match your game. VR does not need the VR Address Library for this plugin.
+- The [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) (x64,
+  the latest 2015-2022 version; most setups have it already): since 1.2.0 the plugin uses the shared C runtime.
 - A missing Address Library file or ID on SE is one `not applied` log line, never a crash or a message box.
 
 No esp; an optional ini for the notice (not in the download, see "Settings"). Safe to install at any time. To uninstall, remove the DLL: the plugin writes nothing into saves.
@@ -244,7 +246,7 @@ reader 97939 as its first argument).
 CommonLibSSE NG (alandtse/CommonLibVR 12.1+, which reads Address Library format 5), vcpkg, MSVC, Ninja:
 
 ```
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-windows-static -DCOMMONLIB_PATH=<CommonLibVR>
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-windows-static-md -DCOMMONLIB_PATH=<CommonLibVR>
 cmake --build build --target PapyrusLongStringFix test_longstring test_report
 ```
 
