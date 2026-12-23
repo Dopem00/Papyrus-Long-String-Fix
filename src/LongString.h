@@ -361,10 +361,41 @@ namespace lsf
 		return a_at + a_callOffset + 5 + static_cast<std::intptr_t>(rel) == a_callTarget;
 	}
 
+	// How many bytes another plugin's jump takes up at a_code; 0 for none. These are the jumps the hook libraries write.
+	inline std::size_t JumpSize(const std::uint8_t* a_code)
+	{
+		if (a_code[0] == 0xE9) {  // jmp rel32
+			return 5;
+		}
+		if (a_code[0] == 0xFF && a_code[1] == 0x25) {  // jmp [rip+x], or jmp [rip+0] with the address behind it
+			return a_code[2] == 0 && a_code[3] == 0 && a_code[4] == 0 && a_code[5] == 0 ? 14 : 6;
+		}
+		if (a_code[0] == 0x48 && a_code[1] == 0xB8 && a_code[10] == 0xFF && a_code[11] == 0xE0) {  // mov rax, x; jmp rax
+			return 12;
+		}
+		return 0;
+	}
+
+	// The prologue's bytes, or another plugin's hook over the first of them: the hook runs the bytes it covers and comes
+	// back, so the frame is the same. What the jump (and its padding) leaves of the prologue must be the expected bytes;
+	// the 12 and 14 byte jumps leave nothing, and then the reserve step and the reader call alone decide.
+	inline bool MatchPrologue(const std::uint8_t* a_code)
+	{
+		const auto jump = JumpSize(a_code);
+		auto       at = jump;
+		while (jump && at < kSePrologueBytes.size() && (a_code[at] == 0x90 || a_code[at] == 0xCC)) {
+			++at;
+		}
+		if (at >= kSePrologueBytes.size()) {
+			return jump >= kSePrologueBytes.size();
+		}
+		return std::memcmp(a_code + at, kSePrologueBytes.data() + at, kSePrologueBytes.size() - at) == 0;
+	}
+
 	inline SeMatch MatchSe(const std::uint8_t* a_code, std::uintptr_t a_func, std::uintptr_t a_newChunk, std::uintptr_t a_read)
 	{
 		SeMatch m;
-		m.prologue = std::memcmp(a_code + kSePrologueOffset, kSePrologueBytes.data(), kSePrologueBytes.size()) == 0;
+		m.prologue = MatchPrologue(a_code + kSePrologueOffset);
 		m.site = MatchBlock(a_code + kSeSiteOffset, kSeSiteBytes, a_func + kSeSiteOffset, kSeCallOffset, a_newChunk);
 		m.read = MatchBlock(a_code + kSeReadOffset, kSeReadBytes, a_func + kSeReadOffset, kSeReadCallOffset, a_read);
 		return m;

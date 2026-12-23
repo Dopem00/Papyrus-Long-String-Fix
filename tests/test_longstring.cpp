@@ -359,6 +359,29 @@ namespace
 		auto bad = code;
 		bad[lsf::kSePrologueOffset + 0xB] = 0x50;  // sub rsp, 0x50: a different frame
 		Check(!lsf::MatchSe(bad.data(), kFunc, kNew, kRead).prologue, "SE: a different frame is refused");
+
+		// another plugin's hook at the start of the function: its jump covers the first bytes, the rest is still ours
+		const auto hooked = [&](const std::vector<std::uint8_t>& a_jump) {
+			auto h = code;
+			std::copy(a_jump.begin(), a_jump.end(), h.begin());
+			return h;
+		};
+		Check(lsf::MatchSe(hooked({ 0xE9, 1, 2, 3, 4 }).data(), kFunc, kNew, kRead).All(), "SE: a hook at the start (jmp rel32) is accepted");
+		Check(lsf::MatchSe(hooked({ 0xE9, 1, 2, 3, 4, 0xCC }).data(), kFunc, kNew, kRead).All(), "SE: the same with a padding byte is accepted");
+		Check(lsf::MatchSe(hooked({ 0xFF, 0x25, 1, 2, 3, 4 }).data(), kFunc, kNew, kRead).All(), "SE: a hook with jmp [rip+x] is accepted");
+		Check(lsf::MatchSe(hooked({ 0xFF, 0x25, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8 }).data(), kFunc, kNew, kRead).All(),
+			"SE: a hook with jmp [rip+0] and its address is accepted");
+		Check(lsf::MatchSe(hooked({ 0x48, 0xB8, 1, 2, 3, 4, 5, 6, 7, 8, 0xFF, 0xE0 }).data(), kFunc, kNew, kRead).All(),
+			"SE: a hook with mov rax, x; jmp rax is accepted");
+		bad = hooked({ 0xE9, 1, 2, 3, 4 });
+		bad[lsf::kSePrologueOffset + 0xB] = 0x50;
+		Check(!lsf::MatchSe(bad.data(), kFunc, kNew, kRead).prologue, "SE: a hook in front of a different frame is refused");
+		Check(!lsf::MatchSe(hooked({ 0xE9, 1, 2, 3, 4, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 }).data(), kFunc, kNew, kRead).prologue,
+			"SE: a short jump with nothing left to compare is refused");
+		bad = hooked({ 0xE9, 1, 2, 3, 4 });
+		bad[lsf::kSeSiteOffset] = 0xE9;
+		Check(!lsf::MatchSe(bad.data(), kFunc, kNew, kRead).All(), "SE: a hook at the start does not excuse a changed site");
+
 		bad = code;
 		bad[lsf::kSeSiteOffset + 0x15] = 0x2A;  // the jbe's distance
 		Check(!lsf::MatchSe(bad.data(), kFunc, kNew, kRead).site, "SE: a changed site byte is refused");

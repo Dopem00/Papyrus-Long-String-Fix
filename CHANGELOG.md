@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.1
+
+- SE / VR: when another plugin has a hook at the start of the loader function, the fix now works next to it. Before, it
+  stayed off, although the two do not touch the same bytes. The log names the other plugin. No plugin that does this is
+  known; the check was too strict. AE was never affected.
+- When another plugin has changed the exact place this fix patches, the fix still stays off, and the log now names that
+  plugin where it can be found out.
+
 ## 1.2.0
 
 The fix now says what it repaired. The patch sites, the byte checks and the cave are unchanged from 1.1.0.

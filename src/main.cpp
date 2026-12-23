@@ -92,6 +92,60 @@ namespace
 		return chunk;
 	}
 
+	const std::uint8_t* JumpTarget(const std::uint8_t* a_code)
+	{
+		const std::uint8_t* target = nullptr;
+		std::int32_t        distance = 0;
+		if (a_code[0] == 0xE9 || a_code[0] == 0xE8) {  // jmp / call rel32
+			std::memcpy(&distance, a_code + 1, sizeof(distance));
+			target = a_code + 5 + distance;
+		} else if (a_code[0] == 0xFF && a_code[1] == 0x25) {  // jmp [rip+x]
+			std::memcpy(&distance, a_code + 2, sizeof(distance));
+			std::memcpy(&target, a_code + 6 + distance, sizeof(target));
+		} else if (a_code[0] == 0x48 && a_code[1] == 0xB8 && a_code[10] == 0xFF && a_code[11] == 0xE0) {  // mov rax, x; jmp rax
+			std::memcpy(&target, a_code + 2, sizeof(target));
+		}
+		return target;
+	}
+
+	// The file name of the plugin that the jump or call at a_code leads to, for the log; it may go through a trampoline or
+	// two first. Empty when it leads nowhere or stays in the game.
+	std::string HookOwner(const std::uint8_t* a_code)
+	{
+		auto code = JumpTarget(a_code);
+		for (int step = 0; code && step < 4; ++step) {
+			MEMORY_BASIC_INFORMATION info{};
+			if (!VirtualQuery(code, &info, sizeof(info)) || info.State != MEM_COMMIT) {
+				break;
+			}
+			if (info.Type == MEM_IMAGE) {
+				const auto module = static_cast<HMODULE>(info.AllocationBase);
+				if (module == GetModuleHandleA(nullptr)) {
+					break;
+				}
+				char                   path[1024]{};
+				const auto             size = GetModuleFileNameA(module, path, static_cast<DWORD>(sizeof(path) - 1));
+				const std::string_view name(path, size);
+				return std::string(name.substr(name.find_last_of("\\/") + 1));
+			}
+			code = JumpTarget(code);
+		}
+		return {};
+	}
+
+	// One more log line when the code that differs leads into another plugin: the jump at the site, or its call
+	void LogOwner(std::uintptr_t a_site, std::size_t a_callOffset)
+	{
+		const auto code = reinterpret_cast<const std::uint8_t*>(a_site);
+		auto       owner = lsf::JumpSize(code) ? HookOwner(code) : ""s;
+		if (owner.empty() && code[a_callOffset] == 0xE8) {
+			owner = HookOwner(code + a_callOffset);
+		}
+		if (!owner.empty()) {
+			logger::warn("  {} has already changed this place; the two cannot share it", owner);
+		}
+	}
+
 	void LogSite(std::uintptr_t a_site)
 	{
 		const auto  code = reinterpret_cast<const std::uint8_t*>(a_site);
@@ -205,8 +259,15 @@ namespace
 		if (!match.All()) {
 			logger::warn("not applied (bytes differ): {} at 0x{:X} is not the expected code (prologue {}, reserve step {}, reader call {}), nothing patched",
 				Where(0), func, match.prologue, match.site, match.read);
+			LogOwner(func + lsf::kSeSiteOffset, lsf::kSeCallOffset);
+			LogOwner(func + lsf::kSeReadOffset, lsf::kSeReadCallOffset);
 			LogCode(runtime, func, g_newChunk, read);
 			return;
+		}
+
+		if (const auto start = reinterpret_cast<const std::uint8_t*>(func); lsf::JumpSize(start)) {
+			const auto owner = HookOwner(start);
+			logger::info("{} is also hooked by {}: this fix sits further in, both work", Where(0), owner.empty() ? "another plugin"s : owner);
 		}
 
 		const auto site = func + lsf::kSeSiteOffset;
@@ -277,6 +338,7 @@ namespace
 			logger::warn("not applied (bytes differ): ID {} +0x{:X} is not the expected reserve step with call ID {}; nothing patched",
 				kReadTableID, lsf::kSiteOffset, kNewChunkID);
 			LogSite(site);
+			LogOwner(site, lsf::kCallOffset);
 			return;
 		}
 

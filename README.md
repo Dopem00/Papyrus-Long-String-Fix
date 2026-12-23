@@ -66,7 +66,8 @@ Log: `Documents/My Games/Skyrim Special Edition/SKSE/PapyrusLongStringFix.log`.
 - `freed N long string buffer(s) of the last load`: on the next load or new game.
 - `not applied ...`: your game's code is different. Nothing was changed. If it says `(bytes differ)`, the next
   lines hold the bytes found (on SE / VR, the whole loader function between `code dump for the author` and
-  `code dump end`); please send us the log.
+  `code dump end`); please send us the log. If another plugin has changed the same place, a line names it.
+- SE / VR only: `... is also hooked by <plugin>`: that plugin has a hook at the start of the same function. Both work.
 - SE / VR only: `SE runtime: ...` / `VR runtime: ...` first, then `applied: ID 97931 +0x107 ...` (VR:
   `applied: offset 0x12ABA50 +0x107 ...`). SE 1.5.97 is confirmed in game by BlockCode (20 Dec). VR has not been
   tested in game yet, so on VR the log asks you to tell us that it applied: please do.
@@ -129,8 +130,8 @@ The log's `report:` line says whether the ini was read.
   0x143E4F0 / 0x14428C0 with the same sizes). The plugin patches only if all 33 bytes of the site match exactly and its
   call lands on ID 104744; otherwise it logs `not applied (bytes differ)` and changes nothing.
 - **SE 1.5.97:** IDs from public address data (Address Library), code read from the real 1.5.97 executable offline:
-  the loader is ID 97931 and has the same bug. The plugin patches only if the prologue, the 63-byte reserve step and
-  the reader call all match exactly; otherwise it logs `not applied (bytes differ)` plus the function's bytes and
+  the loader is ID 97931 and has the same bug. The plugin patches only if the prologue (or another plugin's hook over
+  it), the 63-byte reserve step and the reader call all match exactly; otherwise it logs `not applied (bytes differ)` plus the function's bytes and
   changes nothing. Confirmed in game by BlockCode (20 Dec): 1.1.0 logged `applied: ID 97931 +0x107` and the code
   matched byte for byte.
 - **VR 1.4.15:** addresses from the VR Address Library's public source table (the same three functions at the same
