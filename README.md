@@ -9,7 +9,7 @@ every load attempt.
 
 **Download:** [Nexus Mods](https://www.nexusmods.com/skyrimspecialedition/mods/203904) · [GitHub releases](https://github.com/Dopem00/Papyrus-Long-String-Fix/releases)
 
-**Also available in one file:** [Dopem's Fixes - All in One](https://github.com/Dopem00/Dopems-Fixes) ([Nexus Mods](https://www.nexusmods.com/skyrimspecialedition/mods/204402)) has this same fix together with FaceMorphLock Fix, Door Path Null Cell Fix and NPC Height and Weight Fix, with one switch per fix. It is at 1.1.0.
+**Also available in one file:** [Dopem's Fixes - All in One](https://github.com/Dopem00/Dopems-Fixes) ([Nexus Mods](https://www.nexusmods.com/skyrimspecialedition/mods/204402)) has this same fix together with FaceMorphLock Fix, Door Path Null Cell Fix and NPC Height and Weight Fix, with one switch per fix. If you want only this fix, stay here. You do not need both.
 
 ## The bug in plain words
 
@@ -22,8 +22,16 @@ Writing such a string is fine: the save code accepts lengths up to 65535. So the
 it fails. Any script that builds a long text (a long log line, a JSON blob, a big UI text, a list joined into one
 string) and happens to hold it when an autosave or quicksave is made can produce a save that will never load again.
 
+To be exact, the game counts bytes, and 4,095 of them fit. An English letter is 1 byte. Letters like ä or я usually take
+2, Chinese and Japanese signs mostly 3, so there a shorter text is enough. This README says "characters" for short.
+
 This plugin gives such a string its own buffer of the right size. Every string under 4096 characters goes through the
 game's own code, unchanged.
+
+**You write scripts?** The game reads the strings of a compiled script (`.pex`) with the same function, and those
+include `{}` comments. [Papyrus Pitfalls](https://github.com/Dopem00/Papyrus-Pitfalls) ([Nexus Mods](https://www.nexusmods.com/skyrimspecialedition/mods/204994)) is our
+free checker: it finds strings that are too long before you release your mod. By the code, this fix should help with
+such a script too. It is made for saves and was tested with saves; a script has not been tried in the game.
 
 ## How to recognise the crash
 
@@ -142,16 +150,16 @@ The log's `report:` line says whether the ini was read.
 ## Compatibility with Open Papyrus
 
 Compatible. Open Papyrus still hands save loading to the game's own string table reader, the code this fix patches,
-and its open pull request [#34](https://github.com/Nightfallstorm/OpenPapyrus/pull/34) shows the same crash at the
-same address with Open Papyrus 1.1.2, so the fix applies the same way. If Open Papyrus merges its own fix, the two
-won't clash: each checks the code before patching, so whichever loads first stays active and the other steps aside
-and logs it. Not tested together in game yet: if you run both, please post your `PapyrusLongStringFix.log`.
+and its pull request [#34](https://github.com/Nightfallstorm/OpenPapyrus/pull/34) showed the same crash at the same
+address with Open Papyrus 1.1.2, so the fix applies the same way. That pull request is still open and not in Open Papyrus
+1.1.4 (25 December 2026). If it is merged as it is now, the two should not clash: it replaces the whole function at its
+start, so the place this fix patches is not used any more. Not tested together in game yet: if you run both, please post your `PapyrusLongStringFix.log`.
 
 ## Requirements
 
 - [SKSE64](https://skse.silverlock.org/) (VR: [SKSEVR](https://skse.silverlock.org/))
-- [Address Library for SKSE Plugins](https://www.nexusmods.com/skyrimspecialedition/mods/32444), the AE or SE version
-  to match your game. VR does not need the VR Address Library for this plugin.
+- [Address Library for SKSE Plugins](https://www.nexusmods.com/skyrimspecialedition/mods/32444): take the main file (All in One).
+  The same file works for 1.5.97, 1.6 and 1.7. VR does not need the VR Address Library for this plugin.
 - The [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) (x64,
   the latest 2015-2022 version; most setups have it already): since 1.2.0 the plugin uses the shared C runtime.
 - A missing Address Library file or ID on SE is one `not applied` log line, never a crash or a message box.
@@ -166,7 +174,7 @@ Address Library IDs are AE IDs (shared by 1.6.x and 1.7.x); addresses are from 1
 
 | ID | What it is |
 |---|---|
-| 104661 | Reads the Papyrus string table of a save (`0x1414AA500`) |
+| 104661 | Reads a Papyrus string table (`0x1414AA500`): of a save (104829 +0x103), and of a compiled script (104575 +0x14D, 104579 +0x18) |
 | 104744 | Gives the string table its next 4 KB chunk (`0x1414AE8D0`) |
 | 104679 | Writes the string table; accepts lengths up to 65535 |
 
