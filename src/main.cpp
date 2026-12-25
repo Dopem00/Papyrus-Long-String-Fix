@@ -2,6 +2,7 @@
 #include "PCH.h"
 
 #include "Cave.h"
+#include "LogFile.h"
 #include "LongString.h"
 #include "Report.h"
 
@@ -62,7 +63,7 @@ namespace
 		if (!path) {
 			return;
 		}
-		auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>((*path / std::format("{}.log", kName)).string(), true);
+		auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(lsf::OpenLog(*path / std::format("{}.log", kName)));
 		auto log = std::make_shared<spdlog::logger>(std::string(kName), std::move(sink));
 		log->set_level(spdlog::level::info);
 		log->flush_on(spdlog::level::info);

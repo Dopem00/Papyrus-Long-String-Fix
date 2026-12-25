@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.2
+
+- Fixed: the plugin did not start when the path to your Documents folder has letters that Windows can't write in its
+  own language (a Chinese user name on an English PC, for example), or when the log file could not be written.
+- No change to the fix itself, its settings or its log lines. If the plugin starts for you now, you notice nothing.
+
 ## 1.2.1
 
 - SE / VR: when another plugin has a hook at the start of the loader function, the fix now works next to it. Before, it
